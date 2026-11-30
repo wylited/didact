@@ -76,7 +76,8 @@ adding kernels a matter of implementing one package against
 7. **Output.** Program output renders in the block's results slot
    (`#+RESULTS:` convention) and in the panel's console when attached.
    Trusted kernel-generated markup (`html` panels, e.g. rendered SVG)
-   renders in the panel and alongside console output in the results slot.
+   renders in the panel and, unless the panel sets `inline: false`,
+   alongside console output in the results slot.
 8. **Tooltips are comments only.** No hardcoded teaching tooltips:
    registers, flags, section titles, status, and controls carry none. A
    listing row shows its kernel-supplied source-line tip on hover (`;`

@@ -631,8 +631,14 @@ export class BlockRuntime {
     const listing = panels.find(
       (p: Panel): p is Extract<Panel, { kind: 'listing' }> => p.kind === 'listing');
     const row = listing?.rows.find((r) => r.current);
-    // a breakpoint pause pins the editor decoration to the paused line
-    this.setMarks({ current: result?.pausedAt ?? row?.line ?? null });
+    // a runtime failure marks its line red; a breakpoint pause pins the
+    // editor to the paused line. Either way, the other mark is cleared so a
+    // stale decoration cannot survive into the next execution.
+    if (result?.error !== undefined && result.error !== '') {
+      this.setMarks({ current: null, error: row?.line ?? null });
+      return;
+    }
+    this.setMarks({ current: result?.pausedAt ?? row?.line ?? null, error: null });
   }
 
   /** Shared tail for a failed load: red status, line-mapped error, clear results.

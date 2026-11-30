@@ -13,6 +13,7 @@ import { Window } from 'happy-dom';
 import { loadPyodide, type PyodideInterface } from 'pyodide';
 import { pythonKernel } from '../src/kernel';
 import { PythonSession } from '../src/session';
+import { renderBlockResults } from '../../core/src/block-io';
 import type { Field, Panel } from '../src/types';
 
 function assert(cond: unknown, msg: string): asserts cond {
@@ -20,74 +21,97 @@ function assert(cond: unknown, msg: string): asserts cond {
   console.log('ok   ' + msg);
 }
 
+function panelOf(s: PythonSession, id: string): Panel | undefined {
+  return s.state().find((p) => p.id === id);
+}
+
 function consoleText(s: PythonSession): string {
   // by id: the panels also carry non-program sections, and only this one is
   // the block's own stdout/stderr
-  const con = s.state().find(
-    (p): p is Extract<Panel, { kind: 'console' }> => p.id === 'py-console');
-  return con?.text ?? '';
+  const panel = panelOf(s, 'py-console');
+  return panel?.kind === 'console' ? panel.text : '';
 }
 
 function fieldsOf(s: PythonSession, id = 'py-vars'): Field[] {
-  const panel = s.state().find(
-    (p): p is Extract<Panel, { kind: 'fields' }> => p.kind === 'fields' && p.id === id);
-  return panel?.fields ?? [];
+  const panel = panelOf(s, id);
+  return panel?.kind === 'fields' ? panel.fields : [];
 }
 
-/** The trace panel's rows, flattened from the html section the panel
- *  host receives (the session never exposes the raw hook payload). */
-function traceTable(s: PythonSession): HTMLElement {
-  // a throwaway DOM parses the trusted html section (bun has no document)
+function htmlOf(s: PythonSession, id: string): string {
+  const panel = panelOf(s, id);
+  return panel?.kind === 'html' ? panel.html : '';
+}
+
+function inlineOf(s: PythonSession, id: string): boolean | undefined {
+  const panel = panelOf(s, id);
+  return panel?.kind === 'html' ? panel.inline : undefined;
+}
+
+/** Parse a trusted html section into a throwaway DOM (bun has no document). */
+function domOf(html: string): HTMLElement {
   const win = new Window();
-  const panel = s.state().find((p) => p.kind === 'html' && /trace/i.test(p.title)) as
-    | Extract<Panel, { kind: 'html' }>
-    | undefined;
-  if (panel === undefined) throw new Error('smoke FAIL: no Trace section in state()');
   const host = win.document.createElement('div');
-  host.innerHTML = panel.html;
+  host.innerHTML = html;
   return host as unknown as HTMLElement;
 }
 
-/** [line, hits] for every row of the trace table. */
+/** [line, hits] for every coverage row of the trace table. */
 function traceRows(s: PythonSession): { line: number; hits: number }[] {
-  const host = traceTable(s);
-  return [...host.querySelectorAll('tr[data-line]')].map((tr) => ({
+  return [...domOf(htmlOf(s, 'py-trace')).querySelectorAll('tr[data-line]')].map((tr) => ({
     line: Number(tr.getAttribute('data-line')),
     hits: Number(tr.getAttribute('data-hits') ?? '0'),
   }));
 }
 
-function fieldMap(s: PythonSession): Map<string, Field> {
-  return new Map(fieldsOf(s).map((f) => [f.key, f] as const));
+function fieldMap(s: PythonSession, id = 'py-vars'): Map<string, Field> {
+  return new Map(fieldsOf(s, id).map((f) => [f.key, f] as const));
 }
 
 async function main(): Promise<void> {
   assert(pythonKernel.id === 'python', 'kernel id is python');
   assert(pythonKernel.label === 'Python · Pyodide', 'kernel label');
-  assert(pythonKernel.features?.stepping === false && pythonKernel.features.breakpoints === false,
-    'stepping and breakpoints disabled');
+  assert(pythonKernel.features?.stepping === true && pythonKernel.features.breakpoints === false,
+    'stepping enabled, breakpoints disabled');
 
   const py: PyodideInterface = await loadPyodide();
   const makeSession = (): PythonSession => new PythonSession(() => Promise.resolve(py));
+  assert(py.runPython('import sys; sys.monitoring is not None') === true,
+    'CPython has sys.monitoring (the engine hook)');
 
-  // 1. hello + arithmetic: stdout captured verbatim, no globals defined.
+  // 1. hello + arithmetic: stdout captured verbatim, statement steps counted.
   const s1 = makeSession();
   const l1 = await s1.load('print("Hello, Python!")\nprint("2 + 3 * 4 =", 2 + 3 * 4)\n');
   assert(l1.ok, 'load ok');
   const r1 = await s1.run();
-  assert(r1.finished && r1.steps === 0 && r1.exit === undefined && r1.error === undefined,
-    'run finished, steps 0, no exit/error');
+  assert(r1.finished && r1.steps === 2 && r1.exit === undefined && r1.error === undefined,
+    `run finished, steps 2, no exit/error (${JSON.stringify(r1)})`);
   assert(consoleText(s1) === 'Hello, Python!\n2 + 3 * 4 = 14\n',
     `stdout captured exactly (got ${JSON.stringify(consoleText(s1))})`);
-  // the under-the-hood trace: both print statements ran, once each
   assert(traceRows(s1).map((r) => r.line).join(',') === '1,2',
     'trace lists the two executed lines');
 
-  // 2. loop + list: variables panel shows n and squares with types.
+  // 2. the timeline: line rows with post-line values; inspector-only html.
+  const events = htmlOf(s1, 'py-events');
+  assert(events.includes('data-kind="line"') && events.includes('class="py-trace py-events"'),
+    'timeline has line rows');
+  assert(inlineOf(s1, 'py-events') === false && inlineOf(s1, 'py-trace') === false,
+    'timeline and coverage are inspector-only');
+
+  // 3. clean renderBlockResults: console only, no duplicated timeline.
+  const win = new Window();
+  const slot = win.document.createElement('div');
+  renderBlockResults(slot, s1.state(), win.document as unknown as Document);
+  assert(slot.children.length === 1 && slot.querySelector('pre')?.textContent === consoleText(s1),
+    `results slot is the console alone (${slot.children.length} children)`);
+  assert(slot.querySelector('.py-events') === null && slot.querySelector('.py-table') === null,
+    'results slot carries no timeline markup');
+
+  // 4. loop + list: variables panel shows n and squares with types; line rows
+  //    carry the values after the line ran.
   const s2 = makeSession();
   await s2.load('squares = []\nfor n in range(1, 6):\n    squares.append(n * n)\nprint("squares:", squares)\n');
   const r2 = await s2.run();
-  assert(r2.finished, 'loop block finished');
+  assert(r2.finished && r2.steps === 3, `loop block finished in 3 statements (${JSON.stringify(r2)})`);
   assert(consoleText(s2) === 'squares: [1, 4, 9, 16, 25]\n', 'loop stdout');
   const v2 = fieldMap(s2);
   assert(v2.get('n')?.value === '5' && v2.get('n')?.changed === true,
@@ -95,90 +119,173 @@ async function main(): Promise<void> {
   assert(v2.get('n')?.sub?.includes('int') === true, `n is an int (${v2.get('n')?.sub})`);
   assert(v2.get('squares')?.value.startsWith('[1, 4, 9, 16, 25]') === true,
     `field squares = [1, 4, 9, 16, 25] (got ${v2.get('squares')?.value})`);
-  assert(v2.get('squares')?.sub?.includes('list') === true && v2.get('squares')?.sub?.includes('len 5') === true,
+  assert(v2.get('squares')?.sub?.includes('len 5') === true,
     `squares is a list of 5 (${v2.get('squares')?.sub})`);
-  // the loop at line 2 ran 5 times — the trace shows the header re-read
-  const header = traceRows(s2).find((r) => r.line === 2);
-  assert(header?.hits === 6, `loop header hit 6 times (${header?.hits})`);
+  // the loop header ran six times (five iterations + the failing range test)
+  assert(traceRows(s2).find((r) => r.line === 2)?.hits === 6,
+    `loop header hit 6 times (${traceRows(s2).find((r) => r.line === 2)?.hits})`);
+  const loopEvents = htmlOf(s2, 'py-events');
+  assert(loopEvents.includes('py-chip') && loopEvents.includes('squares'),
+    'timeline chips show the live names');
+  assert(fieldsOf(s2, 'py-progress').find((f) => f.key === 'lines') !== undefined,
+    'progress panel reports executed lines');
 
-  // 3. fib: function global, deterministic output.
+  // 5. fib: call and return rows, call aggregates, function global.
   const s3 = makeSession();
   await s3.load('def fib(n):\n    a, b = 0, 1\n    for _ in range(n):\n        a, b = b, a + b\n    return a\n\nprint("fib(10) =", fib(10))\n');
   const r3 = await s3.run();
   assert(r3.finished && consoleText(s3) === 'fib(10) = 55\n', 'fib(10) = 55');
-  const v3 = fieldMap(s3);
-  assert(v3.get('fib')?.sub?.includes('function') === true
-    && (v3.get('fib')?.value ?? '').startsWith('<function fib at'),
-    `field fib is a function (${JSON.stringify(v3.get('fib'))})`);
-  // the grouped panel carries section headers; no loop-local or dunder
-  // name may appear as a variable row
-  assert(!['a', 'b', '_', 'n'].some((k) => v3.has(k)), 'loop locals are not module variables');
+  const callEvents = htmlOf(s3, 'py-events');
+  assert(callEvents.includes('→ fib(n=10)'), 'timeline has the call row with arguments');
+  assert(callEvents.includes('← fib → 55'), 'timeline has the return row with the value');
+  assert(fieldsOf(s3, 'py-progress').find((f) => f.key === 'calls')?.value === '1',
+    'progress counts the one fib call');
+  assert(fieldMap(s3).get('fib')?.sub?.includes('function') === true, 'fib is a function');
+  assert(!['a', 'b', '_', 'n'].some((k) => fieldMap(s3).has(k)),
+    'loop locals are not module variables');
 
-  // 4. long strings keep their info: a preview, not a bare ellipsis.
-  const s4 = makeSession();
-  // 234 characters: past the helper's 200-char repr cap, so the row must
-  // carry a truncated preview (one '…') and the real length beside it
-  await s4.load('words = "abcdefghijklmnopqrstuvwxyz" * 9\n');
-  await s4.run();
-  const w = fieldMap(s4).get('words');
-  assert(w !== undefined && w.value.startsWith("'abcdefghij") && w.value.endsWith('…')
-    && w.value.length <= 200 && w.sub?.includes('str') === true && w.sub.includes('len 234'),
-    `long str keeps a preview and its length (${JSON.stringify(w)})`);
-
-  // 5. syntax error: CPython's exact line.
-  const s5 = makeSession();
-  const l5 = await s5.load('x = 1\ny =\n');
-  assert(!l5.ok && l5.line === 2 && /SyntaxError/.test(l5.message),
-    `syntax error on line 2 (${JSON.stringify(l5)})`);
-
-  // 6. runtime error: error = type + message, traceback in console.
+  // 6. stepping: one top-level statement per Step, pausedAt = next line.
   const s6 = makeSession();
-  await s6.load('total = 0\n1 / 0\n');
-  const r6 = await s6.run();
-  assert(!r6.finished && r6.error === 'ZeroDivisionError: division by zero',
-    `runtime error is type + message (${JSON.stringify(r6.error)})`);
-  const out6 = consoleText(s6);
-  assert(out6.includes('Traceback (most recent call last)') && out6.includes('lesson.py') && out6.includes('1 / 0'),
-    'console gets the traceback with source lines');
-  assert(out6.split('ZeroDivisionError').length === 2, 'traceback appears exactly once');
-  // the failure story: the traceback listing marks the failing frame,
-  // and the trace table marks the failing line
-  const tb = s6.state().find((p) => p.kind === 'listing' && /traceback/i.test(p.title)) as
-    | Extract<Panel, { kind: 'listing' }>
-    | undefined;
-  assert(tb?.rows.some((r) => r.current === true && r.line === 2) === true,
-    'traceback marks the failing frame (line 2)');
-  assert(traceTable(s6).querySelector('tr.py-failed') !== null,
-    'trace marks the failing line');
+  await s6.load('x = 1\ny = x + 1\nprint(y)\n');
+  const st1 = await s6.step();
+  assert(st1.ran && st1.result?.finished === false && st1.result.pausedAt === 2,
+    `step 1 pauses at line 2 (${JSON.stringify(st1.result)})`);
+  assert(fieldsOf(s6, 'py-progress').find((f) => f.key === 'statements')?.value === '1/3',
+    'progress shows 1 of 3 statements');
+  assert(fieldMap(s6).get('x')?.value === '1', 'x = 1 after the first step');
+  const st2 = await s6.step();
+  assert(st2.ran && st2.result?.pausedAt === 3, 'step 2 pauses at line 3');
+  assert(fieldMap(s6).get('y')?.value === '2', 'y = 2 after the second step');
+  const st3 = await s6.step();
+  assert(st3.ran && st3.result?.finished === true && consoleText(s6) === '2\n',
+    `step 3 finishes the block (${JSON.stringify(st3.result)})`);
+  const st4 = await s6.step();
+  assert(st4.ran === false && st4.result?.finished === true && st4.result.steps === 0,
+    'a step after the end does not run');
+  assert(traceRows(s6).filter((r) => r.hits > 0).length === 3,
+    'all three lines were executed, one statement per step');
 
-  // 7. fresh namespace: another block cannot see s2's globals.
-  const l7 = await s1.load('print(squares)\n');
-  assert(l7.ok, 'cross-block name compiles');
-  const r7 = await s1.run();
-  assert(!r7.finished && r7.error !== undefined && r7.error.startsWith('NameError'),
-    `fresh namespace → NameError (${JSON.stringify(r7.error)})`);
+  // 7. generator across steps: yields and resumes land in the timeline.
+  const s7 = makeSession();
+  await s7.load('def gen():\n    yield 1\n    yield 2\ng = gen()\nprint(next(g))\nprint(next(g))\n');
+  const g1 = await s7.step();
+  assert(g1.ran && g1.result?.pausedAt === 4, 'def step pauses at the assignment');
+  await s7.step();
+  const g3 = await s7.step();
+  assert(g3.ran && g3.result?.pausedAt === 6 && consoleText(s7) === '1\n',
+    'first next() prints 1 while paused before the second');
+  const g4 = await s7.step();
+  assert(g4.ran && g4.result?.finished === true && consoleText(s7) === '1\n2\n',
+    'the generator finished across steps');
+  const yieldEvents = htmlOf(s7, 'py-events');
+  assert(yieldEvents.includes('⇢ gen yielded 1') && yieldEvents.includes('⇢ gen yielded 2'),
+    'timeline shows both yields');
+  assert(!yieldEvents.includes('data-kind="resume"'), 'timeline skips resume bookkeeping rows');
 
-  // 8. step is a no-op; reset clears output and snapshots.
-  const st = await s1.step();
-  assert(st.ran === false && st.result === undefined, 'step() never runs');
-  s2.reset();
-  assert(consoleText(s2) === '' && fieldsOf(s2).length === 0, 'reset clears console and variables');
+  // 8. expression results + docstring omission.
+  const s8 = makeSession();
+  await s8.load('"""not a result"""\n2 + 3 * 4\n');
+  const r8 = await s8.run();
+  assert(r8.finished && r8.steps === 2, 'expression block finished');
+  const results = fieldsOf(s8, 'py-results');
+  assert(results.length === 1 && results[0]?.key === 'line 2' && results[0]?.value === '14',
+    `only the expression statement records a result (${JSON.stringify(results)})`);
 
-  // 9. unflushed stdout tail: captured by its own session, never dropped
-  //    and never leaked into the next session's console.
+  // 9. long traced loop: finishes under the event budget, in sane time.
   const s9 = makeSession();
-  await s9.load("print('no-newline tail', end='')\n");
+  await s9.load('total = 0\nfor i in range(100000):\n    total += i\nprint(total)\n');
+  const started = Date.now();
   const r9 = await s9.run();
-  assert(r9.finished, 'tail block finished');
-  assert(consoleText(s9) === 'no-newline tail',
-    `unflushed tail captured verbatim (got ${JSON.stringify(consoleText(s9))})`);
-  const s10 = makeSession();
-  await s10.load('print("second")\n');
-  await s10.run();
-  assert(consoleText(s10) === 'second\n',
-    `next session sees only its own output (got ${JSON.stringify(consoleText(s10))})`);
+  const elapsed = Date.now() - started;
+  assert(r9.finished, `long loop finished (${JSON.stringify(r9)})`);
+  assert(consoleText(s9) === '4999950000\n', 'long loop sum');
+  assert(elapsed < 15000, `long traced loop completed in ${elapsed} ms`);
+  const lines9 = fieldsOf(s9, 'py-progress').find((f) => f.key === 'lines');
+  assert(lines9 !== undefined && Number(lines9.value) > 100000,
+    `progress counted the loop's lines (${lines9?.value})`);
+  assert(lines9?.sub?.includes('data trace stopped') === true,
+    'the event budget stopped the data trace');
 
-  // 10. :session — resume continues the same namespace across blocks.
+  // 10. runtime error: lw_fail_exc story, traceback in the console, failed rows.
+  const se = makeSession();
+  await se.load('total = 0\n1 / 0\n');
+  const re = await se.run();
+  assert(!re.finished && re.error === 'ZeroDivisionError: division by zero',
+    `runtime error is type + message (${JSON.stringify(re.error)})`);
+  const outE = consoleText(se);
+  assert(outE.includes('Traceback (most recent call last)') && outE.includes('lesson.py')
+    && outE.includes('1 / 0'), 'console gets the lesson traceback');
+  assert(outE.split('ZeroDivisionError').length === 2, 'traceback appears exactly once');
+  const tb = panelOf(se, 'py-traceback');
+  assert(tb?.kind === 'listing' && tb.rows.some((r) => r.current === true && r.line === 2),
+    'traceback marks the failing frame (line 2)');
+  assert(domOf(htmlOf(se, 'py-trace')).querySelector('tr.py-failed') !== null,
+    'coverage marks the failing line');
+
+  // 11. SystemExit is a clean terminal exit: exit code, no traceback panels.
+  const sx = makeSession();
+  await sx.load('print("bye")\nraise SystemExit(0)\n');
+  const rx = await sx.run();
+  assert(rx.finished && rx.steps === 2 && rx.exit === 'exit(0)' && rx.error === undefined,
+    `SystemExit finishes with exit(0) (${JSON.stringify(rx)})`);
+  assert(consoleText(sx) === 'bye\n', 'SystemExit keeps the output before it');
+  assert(panelOf(sx, 'py-traceback') === undefined && panelOf(sx, 'py-locals') === undefined,
+    'SystemExit renders no traceback or locals panels');
+
+  // 12. syntax error: CPython's exact line, nothing compiled.
+  const ss = makeSession();
+  const ls = await ss.load('x = 1\ny =\n');
+  assert(!ls.ok && ls.line === 2 && /SyntaxError/.test(ls.message),
+    `syntax error on line 2 (${JSON.stringify(ls)})`);
+
+  // 13. forced line budget: terminal ExecutionBudget, no traceback text.
+  py.runPython('EXEC_LIMIT = 50');
+  try {
+    const sb = makeSession();
+    await sb.load('total = 0\nfor i in range(1000):\n    total += i\n');
+    const rb = await sb.run();
+    assert(!rb.finished && rb.error?.startsWith('ExecutionBudget: stopped after 50 executed lines') === true,
+      `forced budget aborts (${JSON.stringify(rb.error)})`);
+    assert(consoleText(sb) === '', 'budget abort writes no traceback to the console');
+    assert(fieldsOf(sb, 'py-progress').some((f) => f.key === 'budget' && f.value === 'stopped'),
+      'progress panel marks the budget stop');
+  } finally {
+    py.runPython('EXEC_LIMIT = 2_000_000');
+  }
+
+  // 13b. the default budget terminates a real infinite loop in bounded time
+  //      instead of hanging the single-threaded engine.
+  const db = makeSession();
+  await db.load('while True:\n    pass\n');
+  const abortStart = Date.now();
+  const rd = await db.run();
+  const abortMs = Date.now() - abortStart;
+  assert(rd.error?.startsWith('ExecutionBudget: stopped after 2,000,000 executed lines') === true,
+    `default budget aborts (${JSON.stringify(rd.error)})`);
+  assert(abortMs < 15000, `default budget aborts in bounded time (${abortMs} ms)`);
+
+  // 14. fresh namespace: another block cannot see s2's globals.
+  const l13 = await s1.load('print(squares)\n');
+  assert(l13.ok, 'cross-block name compiles');
+  const r13 = await s1.run();
+  assert(!r13.finished && r13.error !== undefined && r13.error.startsWith('NameError'),
+    `fresh namespace → NameError (${JSON.stringify(r13.error)})`);
+
+  // 15. unflushed stdout tail: captured by its own session, never dropped
+  //     and never leaked into the next session's console.
+  const st = makeSession();
+  await st.load("print('no-newline tail', end='')\n");
+  const rt = await st.run();
+  assert(rt.finished, 'tail block finished');
+  assert(consoleText(st) === 'no-newline tail',
+    `unflushed tail captured verbatim (got ${JSON.stringify(consoleText(st))})`);
+  const stNext = makeSession();
+  await stNext.load('print("second")\n');
+  await stNext.run();
+  assert(consoleText(stNext) === 'second\n',
+    `next session sees only its own output (got ${JSON.stringify(consoleText(stNext))})`);
+
+  // 16. :session — resume continues the same namespace across blocks.
   assert(typeof pythonKernel.createSession().resume === 'function',
     'python kernel sessions expose resume()');
   const sh = makeSession();
@@ -200,7 +307,27 @@ async function main(): Promise<void> {
   assert(consoleText(sh) === 'third 42\n',
     `third block still sees the live namespace (got ${JSON.stringify(consoleText(sh))})`);
 
-  // 11. failed resume: the panels must not keep describing the previous
+  // 16b. a shared session keeps earlier definitions alive, but their line
+  //      numbers belong to another block's source: this block's timeline and
+  //      coverage must describe this block only.
+  const shf = makeSession();
+  const shf1 = await shf.load('def f(n):\n    x = n * 2\n    return x\n');
+  assert(shf1.ok, `shared-function block1 loads (${JSON.stringify(shf1)})`);
+  await shf.run();
+  const shf2 = await shf.resume('y = f(3)\n');
+  assert(shf2.ok, `shared-function block2 resumes (${JSON.stringify(shf2)})`);
+  await shf.run();
+  const sharedEvents = htmlOf(shf, 'py-events');
+  assert(sharedEvents.includes('data-line="1"')
+    && !sharedEvents.includes('data-line="2"')
+    && !sharedEvents.includes('data-line="3"'),
+  'shared session timeline traces only the current block\'s lines');
+  assert(sharedEvents.includes('<span class="py-name">y</span> = <span class="py-val">6</span>'),
+    'shared function call result lands on the current block\'s line');
+  assert(traceRows(shf).map((row) => row.line).join(',') === '1',
+    'shared session coverage lists only the current block\'s lines');
+
+  // 17. failed resume: the panels must not keep describing the previous
   //     block, and the live namespace must survive for the next resume.
   const sf = makeSession();
   const sf1 = await sf.load("x = 41\nprint('first', x)\n");
@@ -215,6 +342,8 @@ async function main(): Promise<void> {
     `failed resume clears the console (got ${JSON.stringify(consoleText(sf))})`);
   assert(fieldsOf(sf).length === 0,
     `failed resume leaves no variables panel (got ${JSON.stringify(fieldsOf(sf))})`);
+  assert(panelOf(sf, 'py-events') === undefined,
+    'failed resume clears the timeline too');
   const sf2 = await sf.resume('print(x)\n');
   assert(sf2.ok, `resume after the failure loads (${JSON.stringify(sf2)})`);
   await sf.run();

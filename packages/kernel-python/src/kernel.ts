@@ -9,17 +9,22 @@ export function createPythonKernel(opts?: { vendorBase?: string }): Kernel {
     id: 'python',
     label: 'Python · Pyodide',
     editorSyntax: 'python',
-    features: { stepping: false, breakpoints: false },
+    features: { stepping: true, breakpoints: false },
     createSession: () => new PythonSession(),
   };
 }
 
 /** The Python kernel: real CPython 3.14 on WebAssembly (Pyodide).
  *
- *  `stepping: false` — Run executes the whole block under a line hook, and
- *  the x-ray it leaves behind (executed lines with counts, flow summary,
- *  call stack, traceback, grouped variables, declared-vs-observed types) is
- *  the under-the-hood view. True single-stepping is not offered: CPython
- *  cannot pause a running block from outside, and Pyodide is single-threaded
- *  (docs/languages.md §5). Breakpoints are not offered. */
+ *  `stepping: true` — Step executes exactly one top-level statement and
+ *  pauses before the next, reporting its source line; Run executes the
+ *  statements from the cursor as one engine job under the line hook. The
+ *  x-ray the hook leaves behind (event timeline with live values, executed
+ *  lines with counts, flow summary, expression results, traceback, grouped
+ *  variables, every frame's locals, declared-vs-observed types) is the
+ *  under-the-hood view.
+ *
+ *  Breakpoints are not offered: the hook cannot be asked to halt *before* a
+ *  statement ahead of time without tracing every line, so a breakpoint would
+ *  only ever pause between statements — exactly what Step does. */
 export const pythonKernel: Kernel = createPythonKernel();

@@ -1,7 +1,7 @@
 #+TITLE: Python, X-Rayed Live
 #+SUBTITLE: Real CPython 3.14 on Pyodide with execution traces, grouped variables, type drift, and shared sessions
 
-Every Python block runs on real CPython 3.14 compiled to [[file:wasm.org][WebAssembly]] (Pyodide, ~13 MB cached locally). Instead of single-stepping, each run instruments the block and returns a full x-ray snapshot in the right-hand panel: *Trace · executed lines* (per-line hit counts and loop summaries), *Variables · grouped* (scalars, collections with lengths, functions, classes), *Types · declared vs observed* (catching annotation drift), *Traceback* / *Locals · failing frame* on errors, and *Console · stdout + stderr*.
+Every Python block runs on real CPython 3.14 compiled to [[file:wasm.org][WebAssembly]] (Pyodide, ~13 MB cached locally). A block's output — the text under it, including every =#+RESULTS:= block on this page — is exactly stdout and stderr; the inspector lives in the right-hand panel. Each run instruments the block and fills that panel with *Execution · lines + data* (a run-order timeline: each line after it runs, with the values it produced, plus calls, returns, yields and the failure), *Lines · hit counts* (source-order coverage with loop and branch summaries), *Variables · grouped* (scalars, collections with lengths, functions, classes, including =same object as= aliases), *Types · declared vs observed* (argument and return types seen at call time), *Traceback* / *Locals · every frame* on errors, and *Console · stdout + stderr*. Press *Step* (or Shift+Enter) instead of *Run* to execute one top-level statement at a time; the inspector refreshes after each statement.
 
 * Execution traces and loop-variable scope
 
@@ -44,7 +44,7 @@ In Python, a =for= loop does not create its own block scope: the loop variable =
 }
 #+END_SRC
 
-Run =squares= and inspect *Trace · executed lines*: line 3 executes 5 times while lines 1 and 4 execute once. Then check *Variables · grouped* to see both =squares= (=list · len 5=) and ~n = 5~.
+Run =squares= and inspect *Lines · hit counts*: line 3 executes 5 times while lines 1 and 4 execute once. *Execution · lines + data* replays the same run in order, showing the value =n= produced after each loop line; then check *Variables · grouped* to see both =squares= (=list · len 5=) and ~n = 5~.
 
 #+NAME: squares
 #+BEGIN_SRC python
@@ -57,13 +57,13 @@ print("squares:", squares, "last n:", n)
 #+RESULTS:
 : squares: [1, 4, 9, 16, 25] last n: 5
 
-*Try editing:* replace =n * n= with =10 // (n - 3)= and hit *Run*. The x-ray switches to failure mode: *Trace · executed lines* highlights the exact failing row, *Traceback* hides Pyodide's internals to show only your lesson frame, and *Locals · failing frame* reveals ~n = 3~ at the moment =ZeroDivisionError= fired.
+*Try editing:* replace =n * n= with =10 // (n - 3)= and hit *Run*. The x-ray switches to failure mode: *Lines · hit counts* highlights the exact failing row, *Execution · lines + data* ends with the exception row, *Traceback* hides Pyodide's internals to show only your lesson frame, and *Locals · every frame* reveals ~n = 3~ at the moment =ZeroDivisionError= fired.
 
 * Type annotations vs runtime values
 
-Python annotations are not enforced at runtime — dividing an =int= with =/= always produces a =float= even when the variable was declared as =int=. The *Types · declared vs observed* panel compares every annotation against =type(value)= and flags mismatches automatically.
+Python annotations are not enforced at runtime — dividing an =int= with =/= always produces a =float= even when the function declared an =int= return. The *Types · declared vs observed* panel compares each annotation with the argument and return types actually seen when the function is called, and flags a mismatch automatically.
 
-#+CAPTION: Declared annotations vs observed runtime types checked after execution
+#+CAPTION: Declared annotations vs the argument and return types observed at call time
 #+BEGIN_SRC typst :results svg
 #set page(margin: 12pt)
 #set text(size: 9pt)
@@ -73,9 +73,9 @@ Python annotations are not enforced at runtime — dividing an =int= with =/= al
 
 #context {
   let rows = (
-    ([*declared*], mono[total: int = 10], false),
-    ([*rebound*], mono[total = total / 2], true),
-    ([*observed*], mono[int -> float (5.0)], true),
+    ([*declared*], mono[half(total: int) -> int], false),
+    ([*called*], mono[half(10)], true),
+    ([*observed*], mono[total: int, return float (5.0)], true),
   )
   let pad-x = 16pt
   let pad-h = 6.5pt
@@ -111,16 +111,17 @@ Python annotations are not enforced at runtime — dividing an =int= with =/= al
 
 #+NAME: type-drift
 #+BEGIN_SRC python
-total: int = 10
-count: int = 2
-total = total / count
-print(total, type(total).__name__)
+def half(total: int) -> int:
+    return total / 2
+
+value = half(10)
+print(value, type(value).__name__)
 #+END_SRC
 
 #+RESULTS:
 : 5.0 float
 
-*Try editing:* change =total / count= to =total // count= (integer floor division) and re-run — watch the mismatch badge in *Types · declared vs observed* disappear as =total= stays =int=.
+*Try editing:* change =total / 2= to =total // 2= (integer floor division) and re-run — watch the mismatch badge in *Types · declared vs observed* disappear as =half= returns an =int=.
 
 * Shared sessions across blocks (=:session=)
 
@@ -141,7 +142,7 @@ print("cached:", cache)
 #+RESULTS:
 : cached: {1: 1, 2: 1, 3: 2, 4: 3, 5: 5, 6: 8, 7: 13}
 
-Run the block above first, then run the block below — =fib= and =cache= are already in the shared session's *Variables · grouped* panel.
+Run the block above first, then run the block below — =fib= and =cache= are already in the shared session's *Variables · grouped* panel. The inspector describes the block you ran: =fib= is a call into the shared session, so the second block's *Execution · lines + data* shows its own three lines and the values they leave behind, not =fib='s body.
 
 #+NAME: session-use
 #+BEGIN_SRC python :session fib-lab
@@ -159,7 +160,7 @@ print("cache size =", len(cache))
 
 * Exercise: sum of squares
 
-Verify the formula $sum_(n=0)^4 n^2 = 30$ with a generator expression, then experiment by changing =range(5)= to =range(11)= (watch *Trace · executed lines* count the extra iterations) and clicking *Revert* when ready.
+Verify the formula $sum_(n=0)^4 n^2 = 30$ with a generator expression, then experiment by changing =range(5)= to =range(11)= (watch *Lines · hit counts* count the extra iterations) and clicking *Revert* when ready.
 
 #+NAME: ex-sum-squares
 #+EXERCISE: Sum the squares of 0 through 4

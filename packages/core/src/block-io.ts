@@ -134,7 +134,8 @@ export function extractConsoleText(panels: readonly Panel[]): string {
   return panel?.text ?? '';
 }
 
-/** Render console text and trusted kernel markup into a results slot. */
+/** Render console text and trusted inline kernel markup into a results slot.
+ *  Panels marked `inline: false` are inspector-only and stay out of it. */
 export function renderBlockResults(
   el: HTMLElement,
   panels: readonly Panel[],
@@ -149,7 +150,7 @@ export function renderBlockResults(
     nodes.push(pre);
   }
   for (const p of panels) {
-    if (p.kind !== 'html') continue;
+    if (p.kind !== 'html' || p.inline === false) continue;
     const box = doc.createElement('div');
     box.className = 'lw-html';
     box.innerHTML = p.html;

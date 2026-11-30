@@ -6,7 +6,6 @@ import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import {
   Compartment,
   EditorState,
-  Range,
   RangeSet,
   StateEffect,
   StateField,
@@ -53,16 +52,24 @@ const marksField = StateField.define<LineMarks>({
 
 const markDecos = EditorView.decorations.compute([marksField], (state) => {
   const { current, error } = state.field(marksField);
-  const ranges: Range<Decoration>[] = [];
+  // One decoration per line, in document order: CM6 rejects unsorted ranges
+  // (a paused line below the error line used to throw on the next dispatch).
+  const byLine = new Map<number, string[]>();
   const add = (line: number | null, cls: string): void => {
     if (line !== null && line >= 1 && line <= state.doc.lines) {
-      const deco = Decoration.line({ class: cls });
-      ranges.push(deco.range(state.doc.line(line).from));
+      const classes = byLine.get(line);
+      if (classes === undefined) byLine.set(line, [cls]);
+      else classes.push(cls);
     }
   };
   add(current, 'lw-current-line');
   add(error, 'lw-error-line');
-  return Decoration.set(ranges);
+  return Decoration.set(
+    [...byLine]
+      .sort((a, b) => a[0] - b[0])
+      .map(([line, classes]) =>
+        Decoration.line({ class: classes.join(' ') }).range(state.doc.line(line).from)),
+  );
 });
 
 /* ---- breakpoints (kernels with features.breakpoints): clicking a line

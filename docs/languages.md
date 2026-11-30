@@ -65,7 +65,7 @@ control-flow/state story of that language.
 | 11 | `prolog` | deep | goal stack (clause cursor), choice points, bindings, **Search** (last SLD transition with tip, next clause line, choice-point depth), output | substitution trail view |
 | 12 | `c` | basic | console (clang diagnostics), exit/size/compile fields, wasm hexdump | compiled-module disassembly with DWARF line map |
 | 13 | `cpp` | basic | same as `c` | same as `c` |
-| 14 | `python` | deep | **Progress**, **Trace · executed lines** (counts, source text, failure row, flow sentence), **Call stack**, **Traceback**, **Variables · grouped** (scalars/collections/functions/classes, previews + lengths), **Locals · failing frame**, **Types · declared vs observed**, console (lesson frames only); see §4 | per-line "what changed" trace |
+| 14 | `python` | deep | **Progress**, **Execution · lines + data** (run-order timeline: post-line values, changed names, calls/returns/yields, failure), **Lines · hit counts** (coverage including function bodies, never-run rows, flow sentence), **Results · expression values**, **Traceback**, **Variables · grouped** (aliasing as `same object as …`), **Locals · every frame**, **Types · declared vs observed** (argument/return types actually seen), console; statement stepping (Step button or Shift+Enter); see §4 | breakpoints and watch expressions |
 | 15 | `typst` | basic | rendered page (`html`), diagnostics/warnings console, page count + compile time | layout boxes via Typst query API |
 | 16 | `elisp` | good | control stack, buffer fields/text, lexical and dynamic environments, Lisp-2 symbol cells, hooks, keymaps, output | dynamic vs lexical closure comparison; macro expansion is steppable |
 | 17 | `fortran` | deep | workspace with declared type/shape, module variables, **Arrays** (last write, column-major flat addresses, lower bounds), loops, call stack, console | `ALLOCATE`/`DEALLOCATE` allocation map |
@@ -87,17 +87,21 @@ error, not a hang.
 ## 4. Python x-ray panel architecture
 
 `packages/kernel-python` installs a `sys.monitoring`/`sys.settrace` hook over
-the block's own file and returns one rich snapshot per run:
+the block's own file and returns one rich snapshot per run. Blocks also step:
+`Session.step()` executes the next top-level statement (the Step button, or
+Shift+Enter) and pauses between statements, so the inspector refreshes once
+per statement.
 
 | section | kind | what it says |
 | --- | --- | --- |
-| **Progress · running / last run** | `fields` | how many top-level statements the run covered, the line range, percent |
-| **Trace · executed lines** | `html` | one row per line: hit count, the source text, the failing row marked, plus a flow sentence (`42 lines executed · loop at line 2: 5 iterations`) |
-| **Call stack** | `listing` | frames while paused/at failure, innermost marked |
-| **Traceback** | `listing` | failure story with the failing frame marked |
-| **Variables · grouped** | `fields` | scalars / collections (`list · len 3 · 3 items`) / functions / classes / modules, in a fixed order, changed marking, previews that keep the length (not a bare `…`) |
-| **Locals · failing frame** | `fields` | the innermost frame's locals at the exception |
-| **Types · declared vs observed** | `fields` | annotations vs `type(value)`, mismatches marked (`n: int → float`) — the Python analogue of "this register changed" |
+| **Progress · running / last run** | `fields` | top-level statements covered (`done/total`, percent, line range), lines executed, calls, active execution time; a budget row appears when a run was aborted |
+| **Execution · lines + data** | `html` | run-order timeline: one row per executed line with the values that line produced (changed names marked), plus call-argument, return, yield, and uncaught-exception rows; capped at 400 rows |
+| **Lines · hit counts** | `html` | source-order coverage over every lesson code object, function bodies included: hit count per line, never-executed rows, the failing row, and the flow sentence (`42 lines executed · loop at line 2: 5 iterations`) |
+| **Results · expression values** | `fields` | value of each top-level expression statement, keyed by its line |
+| **Traceback** | `listing` | failure story restricted to lesson frames, failing frame marked |
+| **Variables · grouped** | `fields` | scalars, collections (`list · len 3 · 3 items`), functions, classes, modules, in a fixed order; changed marking, previews that keep the length, `id`, and `same object as …` for aliases |
+| **Locals · every frame** | `fields` | locals for every failure frame (innermost last, capped), not only the failing frame |
+| **Types · declared vs observed** | `fields` | each annotation against the argument and return types actually observed at call time; a mismatch is marked, and an unseen function reads `not called` / `not returned` |
 | **Console** | `console` | stdout/stderr verbatim, traceback appended once |
 
 Engine side: `src/toolkit.py` (installed into the engine's global namespace as
@@ -110,9 +114,33 @@ registered in `linecache` under `lesson.py`, which is what lets CPython put the
 source line in a frame; the console traceback is formatted from the lesson's own
 frames, so pyodide's `_base.py` internals do not appear in it.
 
-Not done, deliberately: **single-stepping**. CPython's only external pause
-points are code-object boundaries, and Pyodide is single-threaded, so a true
-line stepper needs a worker + `setInterruptBuffer`/`Atomics` pause-resume.
-The honest alternative — exec'ing one top-level statement per engine job —
-changes line events and is all-or-nothing at statement granularity. `step()`
-stays a no-op and `features.stepping` stays false.
+Snapshot timing: `sys.monitoring`'s `LINE` event fires before the line runs, so
+the engine never records a line's inputs as its result. It holds the pending
+row and flushes it on the next `LINE` in the same frame and on `PY_RETURN` /
+`PY_YIELD`, using the frame locals at that moment: every timeline row is the
+state after that line finished. Depth-0 pending state and the changed-name
+baseline live under one persistent `module` key, so per-statement module frames
+do not reset them.
+
+Budgets keep a bad block from hanging the tab: 2,000 recorded events and
+120,000 characters of event data are the cap, after which values stop being
+recorded while line counts keep counting (the panel notes the data trace
+stopped); 2,000,000 executed lines abort the run as
+`ExecutionBudget: stopped after 2,000,000 executed lines — the block may not
+terminate` with no traceback. Both are reported in the panels, not thrown
+across the block boundary.
+
+Stepping is statement-granular on purpose. A line-accurate pause needs a worker
+plus `setInterruptBuffer`/`Atomics`, because Pyodide is single-threaded and
+CPython exposes no external line pause point. Executing one top-level statement
+per engine job is honest about that boundary: each statement is compiled
+separately, `step()` returns between statements with a fresh snapshot and the
+next statement's first line as `pausedAt`, and `features.stepping` is true while
+`breakpoints` stays false.
+
+Shared sessions (`:session <name>`) keep earlier blocks' definitions alive in
+one namespace, but the trace and coverage describe the block you ran: the
+engine only traces code objects compiled for the current block. A function
+defined by an earlier block is a call into the shared namespace; its body is
+not re-mapped onto the current block's line numbers, and its call still lands
+on the current block's line with the value it left behind.

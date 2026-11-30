@@ -12,8 +12,10 @@ export type Panel =
   | { kind: 'console'; id: string; title: string; tip?: string;
       text: string }
   /** Trusted kernel-generated markup (e.g. rendered SVG), never raw user
-   *  input; rendered inline in the panel and the block's results slot. */
+   *  input; always inline in the inspector panel, and in the block's results
+   *  slot unless `inline` is false. */
   | { kind: 'html'; id: string; title: string; tip?: string;
+      inline?: boolean;
       html: string };
 
 export interface Field {

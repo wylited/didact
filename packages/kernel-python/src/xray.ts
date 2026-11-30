@@ -2,9 +2,15 @@
 //
 // Everything here takes plain data (the JSON payloads the Python helper
 // returns) and produces `Panel[]` / strings. Nothing touches Pyodide, the
-// DOM or globals, so `test/xray.test.ts` asserts every rule by construction
+// DOM or globals, so `test/panel.test.ts` asserts every rule by construction
 // on fixed inputs — the tests are honest unit tests of the render logic, and
 // `test/toolkit.test.ts` separately checks the Python that feeds it.
+//
+// The event timeline and the coverage table are one contract:
+//   * raw event arrays (tk_events) are validated and flattened by
+//     `parseEvents`, never rendered straight from the JSON;
+//   * every row hook (`py-line`, `py-call`, `py-data`, `py-chip`, …) is
+//     stable so the stylesheet can decorate it without knowing the content.
 //
 // Contract reminder (packages/core/src/panel.ts): a `fields` row renders as
 //   key (bold) … value (right, margin-left:auto) / sub (own line, 65%)
@@ -50,18 +56,26 @@ export interface TraceRow extends TraceMeta {
   name?: string;
 }
 
-/** `lw_snapshot()` / `lw_values()`: name → grouped variable data. */
+/** `lw_snapshot()` / `lw_events()` locals: name → grouped variable data. */
 export interface VarInfo {
   group: 'scalar' | 'collection' | 'class' | 'function' | 'module';
   type: string;
   repr: string;
   size: number | null;
+  /** `id()` of the object, when the engine supplies it. */
+  id?: string;
+  /** Another name that is the same object, for mutable/custom values. */
+  shared?: string;
 }
 
 /** `lw_flow()`: loop trip counts and branch tallies observed by the hook. */
 export interface FlowData {
+  /** LINE events counted, including those beyond the data budget. */
   hits: number;
+  /** The line budget stopped execution (2,000,000 LINE events). */
   overflow: boolean;
+  /** The event/value budget stopped the data trace. */
+  dataTruncated: boolean;
   /** [loop line, iterations run]. */
   loops: [number, number][];
   /** [if line, [then count, else count]]. */
@@ -71,18 +85,158 @@ export interface FlowData {
 /** `lw_annotations()`: [label, declared, observed, ok]. */
 export type AnnotationRow = [string, string, string, boolean];
 
-/** `lw_fail()`: the failure story. */
+/** One frame in the failure story: its name, line and captured locals. */
+export interface FailureFrame {
+  fn: string;
+  line: number;
+  locals: Record<string, VarInfo>;
+}
+
+/** `lw_fail_exc()`: the failure story. */
 export interface FailureData {
   error: string;
   traceback: [string, number][];
   /** The formatted traceback (the lesson's frames only, source lines
    *  included) as the console prints it. */
   text?: string;
+  /** Every frame's locals, outermost first, innermost last. */
+  frames?: FailureFrame[];
+  /** Frames elided from the middle of a deep recursion. */
+  framesOmitted?: number;
+  /** `exit(0)` etc. when the program ended through SystemExit. */
+  exit?: string | null;
+}
+
+/** One validated row of the execution timeline. */
+export type EventRow =
+  | { kind: 'line'; line: number; fn: string; depth: number; data: { name: string; value: string; changed: boolean }[] }
+  | { kind: 'call'; line: number; fn: string; depth: number; args: { name: string; value: string }[] }
+  | { kind: 'return'; line: number; fn: string; depth: number; value: string }
+  | { kind: 'yield'; line: number; fn: string; depth: number; value: string }
+  | { kind: 'resume'; line: number; fn: string; depth: number }
+  | { kind: 'exception'; line: number; fn: string; depth: number; error: string };
+
+/** The validated timeline plus the run's totals and call aggregates. */
+export interface EventData {
+  events: EventRow[];
+  truncated: boolean;
+  /** Total LINE events, including ones beyond the data budget. */
+  lines: number;
+  elapsedMs: number;
+  /** [function, calls, self ms, max self ms]. */
+  calls: [string, number, number, number][];
+}
+
+/** The raw `lw_events()` JSON: compact arrays, validated by `parseEvents`. */
+export interface RawEventData {
+  events: readonly (readonly [string, number, string, number, unknown])[];
+  truncated: boolean;
+  lines: number;
+  elapsed_ms: number;
+  calls: readonly (readonly [string, number, number, number])[];
+}
+
+type RawChip = { name: string; value: string; changed?: boolean };
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+/** Validate one `[name, repr, changed?]` list; null when the payload is not
+ *  the shape the engine promised. */
+function parsePairs(value: unknown, withChanged: boolean): RawChip[] | null {
+  if (!Array.isArray(value)) return null;
+  const pairs: RawChip[] = [];
+  for (const item of value) {
+    if (!Array.isArray(item) || typeof item[0] !== 'string' || typeof item[1] !== 'string') return null;
+    pairs.push(withChanged
+      ? { name: item[0], value: item[1], changed: Boolean(item[2]) }
+      : { name: item[0], value: item[1] });
+  }
+  return pairs;
+}
+
+function parseCalls(raw: readonly (readonly [string, number, number, number])[] | undefined): [string, number, number, number][] {
+  const calls: [string, number, number, number][] = [];
+  if (!Array.isArray(raw)) return calls;
+  for (const call of raw) {
+    if (!Array.isArray(call) || call.length < 4) continue;
+    const [fn, count, self, max] = call;
+    if (typeof fn !== 'string' || !isFiniteNumber(count) || !isFiniteNumber(self) || !isFiniteNumber(max)) continue;
+    calls.push([fn, count, self, max]);
+  }
+  return calls;
+}
+
+/**
+ * Validate the compact `lw_events()` arrays into the timeline the panel
+ * renders. Malformed rows are dropped rather than half-rendered: the panel
+ * is deliberately ignorant of unknown future event kinds.
+ */
+export function parseEvents(raw: RawEventData | null): EventData | null {
+  if (raw === null) return null;
+  const events: EventRow[] = [];
+  for (const event of Array.isArray(raw.events) ? raw.events : []) {
+    if (!Array.isArray(event) || event.length < 4) continue;
+    const [kind, line, fn, depth] = event;
+    if (typeof kind !== 'string' || !isFiniteNumber(line) || typeof fn !== 'string' || !isFiniteNumber(depth)) continue;
+    switch (kind) {
+      case 'l': {
+        const pairs = parsePairs(event[4], true);
+        if (pairs === null) continue;
+        events.push({
+          kind: 'line', line, fn, depth,
+          data: pairs.map((p) => ({ name: p.name, value: p.value, changed: p.changed === true })),
+        });
+        continue;
+      }
+      case 'c': {
+        const pairs = parsePairs(event[4], false);
+        if (pairs === null) continue;
+        events.push({
+          kind: 'call', line, fn, depth,
+          args: pairs.map((p) => ({ name: p.name, value: p.value })),
+        });
+        continue;
+      }
+      case 'r':
+        if (typeof event[4] === 'string') events.push({ kind: 'return', line, fn, depth, value: event[4] });
+        continue;
+      case 'y':
+        if (typeof event[4] === 'string') events.push({ kind: 'yield', line, fn, depth, value: event[4] });
+        continue;
+      case 's':
+        events.push({ kind: 'resume', line, fn, depth });
+        continue;
+      case 'e':
+        if (typeof event[4] === 'string') events.push({ kind: 'exception', line, fn, depth, error: event[4] });
+        continue;
+      default:
+        // Unknown kind: a newer engine may add one; never guess at it.
+        continue;
+    }
+  }
+  return {
+    events,
+    truncated: raw.truncated === true,
+    lines: isFiniteNumber(raw.lines) ? raw.lines : 0,
+    elapsedMs: isFiniteNumber(raw.elapsed_ms) ? raw.elapsed_ms : 0,
+    calls: parseCalls(raw.calls),
+  };
 }
 
 // ─── trace rendering ───────────────────────────────────────────────────────
 
 const MAX_TRACE_ROWS = 400;
+const MAX_EVENT_ROWS = 400;
+/** A panel row never carries a whole minified line: the editor has it. */
+const MAX_CODE_CHARS = 160;
+
+export function codeText(source: readonly string[], line: number): string {
+  const text = source[line - 1] ?? '';
+  return text.length <= MAX_CODE_CHARS ? text : text.slice(0, MAX_CODE_CHARS - 1) + '…';
+}
+const MAX_EVENT_DEPTH = 6;
 
 /**
  * `lw_trace()` returns parallel arrays per row — [line, stmt, hits, meta] —
@@ -123,7 +277,15 @@ function rowTip(row: TraceRow): string {
  * order, counts are integers.
  */
 export function flowSummary(flow: FlowData): string {
-  if (flow.hits === 0) return 'no lines executed';
+  if (
+    flow.hits === 0
+    && flow.loops.length === 0
+    && flow.branches.length === 0
+    && !flow.dataTruncated
+    && !flow.overflow
+  ) {
+    return 'no lines executed';
+  }
   const parts: string[] = [`${flow.hits} line${flow.hits === 1 ? '' : 's'} executed`];
   for (const [line, trips] of flow.loops) {
     parts.push(`loop at line ${line}: ${trips} iteration${trips === 1 ? '' : 's'}`);
@@ -131,7 +293,8 @@ export function flowSummary(flow: FlowData): string {
   for (const [line, arms] of flow.branches) {
     parts.push(`if at line ${line}: then ${arms[0]}×, else ${arms[1]}×`);
   }
-  if (flow.overflow) parts.push('trace stopped at the record budget');
+  if (flow.dataTruncated) parts.push('data trace stopped at the event budget');
+  if (flow.overflow) parts.push('execution stopped at the line budget');
   return parts.join(' · ');
 }
 
@@ -159,7 +322,7 @@ export function traceHtml(
     else if (opts.current === row.line) cls.push('py-current');
     if (row.outer === true) cls.push('py-outer');
     const hits = row.hits === 0 ? '·' : String(row.hits);
-    const text = esc(source[row.line - 1] ?? '');
+    const text = esc(codeText(source, row.line));
     const tip = rowTip(row);
     const tipAttr = tip === '' ? '' : ` data-tip="${esc(tip)}"`;
     body.push(
@@ -172,9 +335,93 @@ export function traceHtml(
     shown++;
   }
   body.push('</table>');
-  if (failure !== undefined && failure !== null) {
+  if (failure !== null) {
     body.push(`<div class="py-fail">${esc(failure.error)}</div>`);
   }
+  return body.join('');
+}
+
+// ─── event timeline ────────────────────────────────────────────────────────
+
+function depthClass(depth: number): string {
+  const level = Math.max(0, Math.min(MAX_EVENT_DEPTH, Math.trunc(depth)));
+  return `py-depth-${level}`;
+}
+
+function eventRow(
+  event: EventRow,
+  source: readonly string[],
+  failureLine: number | undefined,
+  esc: (text: string) => string,
+): string {
+  const depth = depthClass(event.depth);
+  switch (event.kind) {
+    case 'line': {
+      const cls = ['py-line', depth];
+      if (failureLine !== undefined && event.line === failureLine) cls.push('py-failed');
+      const chips = event.data.map((chip) =>
+        `<span class="py-chip${chip.changed ? ' py-chg' : ''}">` +
+        `<span class="py-name">${esc(chip.name)}</span> = <span class="py-val">${esc(chip.value)}</span>` +
+        '</span>').join('');
+      return `<tr class="${cls.join(' ')}" data-kind="line" data-line="${event.line}">` +
+        `<td class="py-num">${event.line}</td>` +
+        `<td class="py-code">${esc(codeText(source, event.line))}</td>` +
+        `<td class="py-data">${chips}</td>` +
+        '</tr>';
+    }
+    case 'call': {
+      const args = event.args.map((arg) => `${esc(arg.name)}=${esc(arg.value)}`).join(', ');
+      return `<tr class="py-call ${depth}" data-kind="call" data-line="${event.line}">` +
+        `<td class="py-num">${event.line}</td>` +
+        `<td class="py-code" colspan="2">→ ${esc(event.fn)}(${args})</td>` +
+        '</tr>';
+    }
+    case 'return':
+      return `<tr class="py-ret ${depth}" data-kind="return" data-line="${event.line}">` +
+        `<td class="py-num">${event.line}</td>` +
+        `<td class="py-code" colspan="2">← ${esc(event.fn)} → ${esc(event.value)}</td>` +
+        '</tr>';
+    case 'yield':
+      return `<tr class="py-yield ${depth}" data-kind="yield" data-line="${event.line}">` +
+        `<td class="py-num">${event.line}</td>` +
+        `<td class="py-code" colspan="2">⇢ ${esc(event.fn)} yielded ${esc(event.value)}</td>` +
+        '</tr>';
+    case 'exception':
+      return `<tr class="py-exc ${depth} py-failed" data-kind="exception" data-line="${event.line}">` +
+        `<td class="py-num">${event.line}</td>` +
+        `<td class="py-code" colspan="2">✗ ${esc(event.error)}</td>` +
+        '</tr>';
+    case 'resume':
+      return '';
+  }
+}
+
+/**
+ * The execution timeline: one row per event, source line in the first
+ * column, line values as chips in the third. Resume rows are bookkeeping
+ * (they carry no source position of their own) and are skipped.
+ */
+export function eventsHtml(d: EventData, source: readonly string[], failureLine?: number): string {
+  const esc = escapeHtml;
+  const rows = d.events.filter((event) => event.kind !== 'resume');
+  const shown = rows.slice(0, MAX_EVENT_ROWS);
+  const body: string[] = [];
+  body.push(`<div class="py-flow">${esc(flowSummary({
+    hits: d.lines,
+    overflow: false,
+    dataTruncated: d.truncated,
+    loops: [],
+    branches: [],
+  }))}</div>`);
+  body.push('<table class="py-trace py-events"><tbody>');
+  for (const event of shown) body.push(eventRow(event, source, failureLine, esc));
+  if (rows.length > shown.length) {
+    body.push(
+      `<tr class="py-more"><td colspan="3">… ${rows.length - shown.length} more events recorded · ${d.lines} lines executed</td></tr>`,
+    );
+  }
+  body.push('</tbody></table>');
+  if (d.truncated) body.push('<div class="py-more">data trace stopped at the event budget</div>');
   return body.join('');
 }
 
@@ -206,7 +453,7 @@ export function orderedNames(names: readonly string[]): string[] {
 export function varRow(
   name: string,
   info: VarInfo,
-  baseline: ReadonlyMap<string, string>,
+  baseline: ReadonlyMap<string, string> | null,
   full?: string,
 ): Field {
   // A row is marked when its repr differs from the baseline the caller
@@ -217,6 +464,7 @@ export function varRow(
   const tipParts: string[] = [];
   if (full !== undefined && full !== info.repr) tipParts.push(full);
   tipParts.push(`${name} is a ${info.type}`);
+  if (info.id !== undefined && info.id !== '') tipParts.push(`id ${info.id}`);
   return {
     key: name,
     value: info.repr === '' ? '∅' : info.repr,
@@ -227,10 +475,11 @@ export function varRow(
 }
 
 function subText(info: VarInfo): string {
-  if (info.group === 'collection' && info.size !== null) {
-    return `${info.type} · len ${info.size} · ${collectionSummary(info)}`;
-  }
-  return info.type;
+  const base = info.group === 'collection' && info.size !== null
+    ? `${info.type} · len ${info.size} · ${collectionSummary(info)}`
+    : info.type;
+  if (info.shared === undefined || info.shared === '') return base;
+  return `${base} · same object as ${info.shared}`;
 }
 
 /** Item noun for a collection type, singular and plural. */
@@ -298,6 +547,39 @@ export function tracebackRows(failure: FailureData): ListingRow[] {
   }));
 }
 
+/** One header per frame, then that frame's locals sorted by name. Frames
+ *  arrive outermost first; the innermost (the raising frame) is last. */
+function localFields(failure: FailureData): Field[] {
+  const fields: Field[] = [];
+  for (const frame of failure.frames ?? []) {
+    fields.push({
+      key: `${frame.fn}() · line ${frame.line}`,
+      value: '',
+      sub: '',
+      changed: false,
+      tip: frame.fn === '<module>'
+        ? `locals captured in the block at line ${frame.line}`
+        : `locals captured in ${frame.fn}() at line ${frame.line}`,
+    });
+    for (const name of orderedNames(Object.keys(frame.locals))) {
+      const info = frame.locals[name]!;
+      // A frame's locals are a snapshot, not a diff: their own reprs are the
+      // baseline, so every row reads as unmarked.
+      fields.push(varRow(name, info, new Map([[name, info.repr]])));
+    }
+  }
+  const omitted = failure.framesOmitted ?? 0;
+  if (omitted > 0) {
+    fields.push({
+      key: `… ${omitted} more frame${omitted === 1 ? '' : 's'}`,
+      value: '',
+      sub: '',
+      changed: false,
+    });
+  }
+  return fields;
+}
+
 // ─── annotations ───────────────────────────────────────────────────────────
 
 /** One row per declared annotation: declared vs observed, mismatches marked. */
@@ -329,6 +611,18 @@ export interface Progress {
   total: number;
   /** True while the run is still going (live snapshots). */
   live: boolean;
+  /** Executed LINE events, when the engine has reported them. */
+  lines?: number;
+  /** Calls the run made. */
+  calls?: number;
+  /** Distinct functions those calls reached. */
+  functions?: number;
+  /** Wall time spent executing, in milliseconds. */
+  elapsedMs?: number;
+  /** The event/value budget stopped the data trace. */
+  truncated?: boolean;
+  /** The line budget aborted the run. */
+  aborted?: boolean;
 }
 
 export interface XrayData {
@@ -337,14 +631,16 @@ export interface XrayData {
   flow: FlowData | null;
   vars: ReadonlyMap<string, VarInfo>;
   prevVars: ReadonlyMap<string, string> | null;
-  frames: readonly [string, number][];
   failure: FailureData | null;
-  locals: ReadonlyMap<string, VarInfo>;
   annotations: readonly AnnotationRow[];
   console: string;
   running: boolean;
   /** Present while a run/step stream is reporting; null at rest. */
   progress?: Progress | null;
+  /** The validated execution timeline, when the run recorded events. */
+  events?: EventData | null;
+  /** Expression-statement values: [line, repr]. */
+  results?: readonly [number, string][] | null;
   /** The trace-hook mechanism the engine used ('monitoring' | 'settrace'). */
   hook?: string | null;
 }
@@ -355,38 +651,50 @@ export function buildPanels(d: XrayData): Panel[] {
   if (d.progress !== null && d.progress !== undefined) {
     panels.push(progressPanel(d.progress));
   }
-  const current = d.failure !== null
+
+  const failureLine = d.failure !== null
     ? d.failure.traceback[d.failure.traceback.length - 1]?.[1]
     : undefined;
+
+  if (d.events !== null && d.events !== undefined) {
+    panels.push({
+      kind: 'html',
+      id: 'py-events',
+      title: 'Execution · lines + data',
+      inline: false,
+      tip: 'Every line, call, return and yield this block reached, in order; the chips are the values after that line ran.',
+      html: eventsHtml(d.events, d.source, failureLine),
+    });
+  }
   if (d.trace !== null && d.flow !== null) {
     panels.push({
       kind: 'html',
       id: 'py-trace',
-      title: 'Trace · executed lines',
+      title: 'Lines · hit counts',
+      inline: false,
       tip: 'One row per source line, in order; the middle column counts executions. Rows never reached show ·.',
       html: traceHtml(d.trace, d.source, d.flow, {
-        current,
-        failureLine: d.failure !== null ? current : undefined,
+        current: failureLine,
+        failureLine,
         failure: d.failure,
       }),
     });
   }
-  if (d.frames.length > 0) {
+  if (d.results !== null && d.results !== undefined && d.results.length > 0) {
     panels.push({
-      kind: 'listing',
-      id: 'py-stack',
-      title: 'Call stack',
-      tip: 'Frames of the block\'s module — innermost last',
-      rows: d.frames.map(([fn, line], i) => ({
-        addr: i,
-        bytes: '',
-        text: `${fn === '<module>' ? 'module (top level)' : fn} · line ${line}`,
-        line,
-        current: i === d.frames.length - 1,
+      kind: 'fields',
+      id: 'py-results',
+      title: 'Results · expression values',
+      tip: 'The value each expression statement produced, in source order.',
+      fields: d.results.map(([line, repr]) => ({
+        key: `line ${line}`,
+        value: repr === '' ? '∅' : repr,
+        sub: 'expression statement value',
+        changed: false,
       })),
     });
   }
-  if (d.failure !== null && d.failure.traceback.length > 0) {
+  if (d.failure !== null) {
     panels.push({
       kind: 'listing',
       id: 'py-traceback',
@@ -404,13 +712,13 @@ export function buildPanels(d: XrayData): Panel[] {
       fields: groupedFields(d.vars, d.prevVars),
     });
   }
-  if (d.locals.size > 0) {
+  if (d.failure !== null && (d.failure.frames?.length ?? 0) > 0) {
     panels.push({
       kind: 'fields',
       id: 'py-locals',
-      title: 'Locals · failing frame',
-      tip: 'The innermost frame\'s locals at the moment of the exception',
-      fields: groupedFields(d.locals, null),
+      title: 'Locals · every frame',
+      tip: 'Each frame\'s locals at the moment of the exception, outermost first.',
+      fields: localFields(d.failure),
     });
   }
   if (d.annotations.length > 0) {
@@ -439,19 +747,56 @@ export function buildPanels(d: XrayData): Panel[] {
 export function progressPanel(p: Progress): Panel {
   const percent = p.total === 0 ? 100 : Math.round((p.done / p.total) * 100);
   const where = p.from === p.to ? `line ${p.from}` : `lines ${p.from}–${p.to}`;
+  const fields: Field[] = [
+    {
+      key: 'statements',
+      value: `${Math.min(p.done, p.total)}/${p.total}`,
+      sub: `${percent}% · ${where}`,
+      changed: p.live,
+    },
+  ];
+  if (p.lines !== undefined) {
+    fields.push({
+      key: 'lines',
+      value: String(p.lines),
+      sub: p.truncated === true ? 'executed · data trace stopped' : 'executed',
+      changed: false,
+    });
+  }
+  if (p.calls !== undefined) {
+    fields.push({
+      key: 'calls',
+      value: String(p.calls),
+      sub: p.functions === undefined
+        ? 'recorded'
+        : `${p.functions} function${p.functions === 1 ? '' : 's'}`,
+      changed: false,
+    });
+  }
+  if (p.elapsedMs !== undefined) {
+    fields.push({
+      key: 'time',
+      value: p.elapsedMs >= 10
+        ? `${Math.round(p.elapsedMs)} ms`
+        : `${p.elapsedMs.toFixed(1)} ms`,
+      sub: 'active execution',
+      changed: false,
+    });
+  }
+  if (p.aborted === true) {
+    fields.push({
+      key: 'budget',
+      value: 'stopped',
+      sub: '2,000,000 lines',
+      changed: true,
+    });
+  }
   return {
     kind: 'fields',
     id: 'py-progress',
     title: p.live ? 'Progress · running' : 'Progress · last run',
-    tip: 'Top-level statements the run covered; the trace below says how often each line ran.',
-    fields: [
-      {
-        key: 'statements',
-        value: `${Math.min(p.done, p.total)}/${p.total}`,
-        sub: `${percent}% · ${where}`,
-        changed: p.live,
-      },
-    ],
+    tip: 'Top-level statements the run covered; the timeline below says what each one did.',
+    fields,
   };
 }
 

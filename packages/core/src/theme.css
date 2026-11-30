@@ -1264,6 +1264,122 @@ code.lw-inline {
 .lw-html svg { max-width: 100%; height: auto; }
 .lw-results > * + * { margin-top: 0.45rem; }
 
+/* Python x-ray tables: source-order coverage and the execution timeline. */
+
+.lw-html .py-flow {
+  font-family: var(--lw-mono);
+  font-size: 0.7rem;
+  line-height: 1.45;
+  color: var(--lw-gray);
+  padding: 0 0 0.4rem;
+}
+
+.lw-html .py-trace {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--lw-mono);
+  font-size: 0.72rem;
+  line-height: 1.45;
+}
+
+.lw-html .py-trace td {
+  padding: 0.14rem 0.3rem;
+  vertical-align: top;
+}
+.lw-html .py-trace tr + tr > td { border-top: 1px solid var(--lw-hairline); }
+
+/* Muted gutters: source line number and hit count. */
+.lw-html .py-num,
+.lw-html .py-hits {
+  width: 1%;
+  white-space: nowrap;
+  text-align: right;
+  color: var(--lw-gray);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+.lw-html .py-unhit .py-num,
+.lw-html .py-unhit .py-hits { opacity: 0.55; }
+
+.lw-html .py-code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--lw-ink);
+}
+.lw-html .py-data {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--lw-prose);
+}
+
+/* Per-line value chips; changed names reuse the changed-field treatment. */
+.lw-html .py-chip {
+  display: inline-block;
+  max-width: 100%;
+  margin: 0.05rem 0.35rem 0.05rem 0;
+  padding: 0 0.3rem 0.05rem;
+  background: var(--lw-surface-alt);
+  color: var(--lw-prose);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.lw-html .py-chip.py-chg {
+  padding-left: 0.45rem;
+  background: var(--lw-tint);
+  box-shadow: inset 2px 0 0 var(--lw-ink);
+}
+.lw-html .py-name { font-weight: 700; color: var(--lw-ink); }
+.lw-html .py-val { color: var(--lw-prose); }
+
+/* Current row and failure row. */
+.lw-html .py-current > td { background: var(--lw-tint); }
+.lw-html .py-current > td:first-child { box-shadow: inset 2px 0 0 var(--lw-ink); }
+.lw-html .py-failed > td {
+  background: var(--lw-error-bg);
+  color: var(--lw-error);
+}
+.lw-html .py-failed > td:first-child { box-shadow: inset 2px 0 0 var(--lw-error); }
+
+/* Timeline transitions: calls stand out, returns and yields recede. */
+.lw-html .py-call > .py-code { font-weight: 700; color: var(--lw-ink); }
+.lw-html .py-ret > .py-code,
+.lw-html .py-yield > .py-code { color: var(--lw-gray); }
+.lw-html .py-exc > .py-code { font-weight: 700; }
+
+/* Depth is the timeline's indentation, 0 (module) through 6. */
+.lw-html .py-events .py-code {
+  padding-left: calc(0.3rem + var(--py-indent, 0rem));
+}
+.lw-html .py-events .py-depth-0 { --py-indent: 0rem; }
+.lw-html .py-events .py-depth-1 { --py-indent: 0.7rem; }
+.lw-html .py-events .py-depth-2 { --py-indent: 1.4rem; }
+.lw-html .py-events .py-depth-3 { --py-indent: 2.1rem; }
+.lw-html .py-events .py-depth-4 { --py-indent: 2.8rem; }
+.lw-html .py-events .py-depth-5 { --py-indent: 3.5rem; }
+.lw-html .py-events .py-depth-6 { --py-indent: 4.2rem; }
+
+/* Truncation notes (a row inside the table or a note after it). */
+.lw-html .py-more {
+  color: var(--lw-gray);
+  font-size: 0.68rem;
+}
+.lw-html td.py-more { padding: 0.3rem; }
+.lw-html div.py-more { padding: 0.35rem 0.3rem 0; }
+.lw-html .py-fail {
+  font-size: 0.7rem;
+  color: var(--lw-error);
+  border-top: 1px solid var(--lw-hairline);
+  padding: 0.3rem 0.3rem 0;
+}
+
+@media (max-width: 899px) {
+  .lw-html .py-trace { font-size: 0.7rem; }
+  .lw-html .py-chip { margin-right: 0.25rem; }
+  .lw-html .py-events .py-code {
+    padding-left: calc(0.25rem + var(--py-indent, 0rem) * 0.6);
+  }
+}
+
 /* ---- tooltip */
 
 .lw-tip {

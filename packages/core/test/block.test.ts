@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EditorView } from '@codemirror/view';
 import { BlockRuntime, type SharedSession } from '../src/block';
+import { dispatchLineMarks } from '../src/block-editor';
 import { mountSite } from '../src/site';
 import type { SiteHandle } from '../src/site';
 import type { OrgNode } from '../src/org';
@@ -187,6 +188,25 @@ describe('BlockRuntime: run and reset', () => {
     expect(results.textContent).toContain('hello from fake kernel');
     expect(results.textContent).not.toContain('canned output');
     // the trusted html panel markup renders alongside the console text
+    expect(results.querySelector('svg')).not.toBeNull();
+  });
+
+  it('keeps inspector-only html panels out of the results slot', async () => {
+    const { handle, root, session } = mount();
+    handles.push(handle);
+    session.state = () => [
+      { kind: 'console', id: 'con', title: 'Console', text: 'stdout only' },
+      {
+        kind: 'html', id: 'timeline', title: 'Timeline', inline: false,
+        html: '<div data-test="panel-only">trace</div>',
+      },
+      { kind: 'html', id: 'page', title: 'Page', html: '<svg data-test="inline-svg"></svg>' },
+    ];
+    root.querySelector<HTMLButtonElement>("[data-test='block-run']")!.click();
+    await flushAsync();
+    const results = root.querySelector("[data-test='results']")!;
+    expect(results.textContent).toContain('stdout only');
+    expect(results.querySelector('[data-test="panel-only"]')).toBeNull();
     expect(results.querySelector('svg')).not.toBeNull();
   });
 
@@ -1170,6 +1190,44 @@ describe('BlockRuntime: reset wins over in-flight work', () => {
     expect(session.resumedWith).toEqual([]);
     expect(stepCalls).toBe(1);
     expect(shared.loadedBlock).toBeUndefined();
+  });
+
+  it('keeps current/error line decorations sorted and combinable', () => {
+    const { root } = mountBlock({ code: 'a = 1\nb = 2\nc = 3\nd = 4' });
+    const view = editorOf(root);
+    // A paused line below the error line used to make CM6 throw on the next
+    // dispatch ("Ranges must be added sorted").
+    expect(() => dispatchLineMarks(view, { current: 4, error: 1 })).not.toThrow();
+    const line = (n: number): HTMLElement => root.querySelectorAll<HTMLElement>('.cm-line')[n]!;
+    expect(line(0).className).toContain('lw-error-line');
+    expect(line(3).className).toContain('lw-current-line');
+    // One line can be both the failing and the paused line.
+    expect(() => dispatchLineMarks(view, { current: 2, error: 2 })).not.toThrow();
+    expect(line(1).className).toContain('lw-current-line');
+    expect(line(1).className).toContain('lw-error-line');
+  });
+
+  it('marks a runtime failure line red and clears it on the next run', async () => {
+    const { root, session } = mountBlock({ code: 'a = 1\nb = 2\nc = 3' });
+    session.state = () => [
+      { kind: 'console', id: 'con', title: 'Console', text: '' },
+      {
+        kind: 'listing', id: 'tb', title: 'Traceback',
+        rows: [{ addr: 2, bytes: 'f', text: 'f() at line 2', line: 2, current: true }],
+      },
+    ];
+    session.run = async () => ({ finished: false, steps: 1, error: 'boom' });
+    root.querySelector<HTMLButtonElement>("[data-test='block-run']")!.click();
+    await flushAsync();
+    const line = (n: number): HTMLElement => root.querySelectorAll<HTMLElement>('.cm-line')[n]!;
+    expect(line(1).className).toContain('lw-error-line');
+    expect(root.querySelector('.lw-current-line')).toBeNull();
+
+    session.state = () => [{ kind: 'console', id: 'con', title: 'Console', text: '' }];
+    session.run = async () => ({ finished: true, steps: 1 });
+    root.querySelector<HTMLButtonElement>("[data-test='block-run']")!.click();
+    await flushAsync();
+    expect(root.querySelector('.lw-error-line')).toBeNull();
   });
 
   it("clears a sibling's current-line mark when it takes over the shared session", async () => {
