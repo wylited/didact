@@ -25,8 +25,8 @@
 //    exception: the failure story keeps the lesson traceback, the frames
 //    and every frame's locals.
 //
-// The panels are built by xray.ts: progress, the event timeline, line
-// coverage, expression results, the traceback, grouped variables, every
+// The panels are built by xray.ts: progress, the event timeline with its
+// flow header, expression results, the traceback, grouped variables, every
 // frame's locals and declared-vs-observed annotations.
 
 import type { PyodideInterface } from 'pyodide';
@@ -35,7 +35,6 @@ import { loadEngine, serialized } from './vendor';
 import { TOOLKIT_SOURCE } from './toolkit';
 import {
   buildPanels,
-  flattenTrace,
   parseEvents,
   type AnnotationRow,
   type EventData,
@@ -43,7 +42,6 @@ import {
   type FlowData,
   type Progress,
   type RawEventData,
-  type TraceMeta,
   type VarInfo,
 } from './xray';
 import type { LoadResult, Panel, RunResult, Session } from './types';
@@ -56,8 +54,10 @@ export interface Statement {
   last: number;
 }
 
-/** `lw_trace()` row: [line, statement number, hits, meta]. */
-type RawTrace = readonly (readonly [number, number, number, TraceMeta | null])[];
+/** `lw_trace()` row: [line, statement number, hits, meta]. The session only
+ *  needs statement/hit counts (progress after a failure); the panel does not
+ *  render a hit-count table. */
+type RawTrace = readonly (readonly [number, number, number, unknown])[];
 
 /** The helper's failure story, before its snake_case keys are decoded. */
 interface RawFailure {
@@ -353,7 +353,6 @@ export class PythonSession implements Session {
     const events = parseEvents(this.rawEvents);
     return buildPanels({
       source: linesOf(this.src),
-      trace: this.trace === null ? null : flattenTrace(this.trace),
       flow: this.flow,
       vars: this.vars,
       prevVars: this.prevVars,

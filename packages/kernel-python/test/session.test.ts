@@ -420,7 +420,7 @@ describe('PythonSession run', () => {
     expect(consoleText(session).trimEnd().endsWith('KeyError: 7')).toBe(true);
     expect(panelById(session.state(), 'py-traceback')?.kind).toBe('listing');
     expect(panelById(session.state(), 'py-traceback')?.tip).toBe('KeyError: 7');
-    expect(htmlOf(session, 'py-trace')).toContain('py-failed');
+    expect(htmlOf(session, 'py-events')).toContain('py-failed');
     expect(fieldsOf(session, 'py-progress').find((f) => f.key === 'statements')?.value).toBe('2/3');
 
     // The finished block is now terminal for step(), and Run starts over.
@@ -466,7 +466,7 @@ describe('PythonSession run', () => {
     expect(panelById(session.state(), 'py-traceback')).toBeUndefined();
     expect(panelById(session.state(), 'py-locals')).toBeUndefined();
     expect(session.state().map((p) => p.id)).toEqual(
-      expect.arrayContaining(['py-events', 'py-trace', 'py-vars', 'py-console']),
+      expect.arrayContaining(['py-events', 'py-vars', 'py-console']),
     );
     await expect(session.step()).resolves.toEqual({
       ran: false,
@@ -625,22 +625,19 @@ describe('PythonSession resume', () => {
 });
 
 describe('PythonSession panels', () => {
-  it('marks only the timeline and coverage html panels as inspector-only', async () => {
+  it('marks the timeline html panel as inspector-only and drops the hit-count table', async () => {
     const fake = makeFakePyodide();
     const session = new PythonSession(() => Promise.resolve(fake.py));
     await session.load('x = 1\n');
     await session.run();
 
     const events = panelById(session.state(), 'py-events');
-    const trace = panelById(session.state(), 'py-trace');
     expect(events).toMatchObject({
       kind: 'html', id: 'py-events', title: 'Execution · lines + data', inline: false,
     });
-    expect(trace).toMatchObject({
-      kind: 'html', id: 'py-trace', title: 'Lines · hit counts', inline: false,
-    });
+    expect(panelById(session.state(), 'py-trace')).toBeUndefined();
     expect(htmlOf(session, 'py-events')).toContain('class="py-trace py-events"');
-    expect(htmlOf(session, 'py-trace')).toContain('data-hits="1"');
+    expect(htmlOf(session, 'py-events')).toContain('py-chip');
   });
 
   it('shows expression results, annotations and every failure frame', async () => {

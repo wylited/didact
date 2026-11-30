@@ -55,12 +55,9 @@ function domOf(html: string): HTMLElement {
   return host as unknown as HTMLElement;
 }
 
-/** [line, hits] for every coverage row of the trace table. */
-function traceRows(s: PythonSession): { line: number; hits: number }[] {
-  return [...domOf(htmlOf(s, 'py-trace')).querySelectorAll('tr[data-line]')].map((tr) => ({
-    line: Number(tr.getAttribute('data-line')),
-    hits: Number(tr.getAttribute('data-hits') ?? '0'),
-  }));
+/** Timeline rows that executed a source line. */
+function lineRows(s: PythonSession): HTMLElement[] {
+  return [...domOf(htmlOf(s, 'py-events')).querySelectorAll<HTMLElement>('tr[data-kind="line"]')];
 }
 
 function fieldMap(s: PythonSession, id = 'py-vars'): Map<string, Field> {
@@ -87,15 +84,15 @@ async function main(): Promise<void> {
     `run finished, steps 2, no exit/error (${JSON.stringify(r1)})`);
   assert(consoleText(s1) === 'Hello, Python!\n2 + 3 * 4 = 14\n',
     `stdout captured exactly (got ${JSON.stringify(consoleText(s1))})`);
-  assert(traceRows(s1).map((r) => r.line).join(',') === '1,2',
-    'trace lists the two executed lines');
+  assert(lineRows(s1).map((tr) => Number(tr.dataset.line)).join(',') === '1,2',
+    'timeline lists the two executed lines');
 
   // 2. the timeline: line rows with post-line values; inspector-only html.
   const events = htmlOf(s1, 'py-events');
   assert(events.includes('data-kind="line"') && events.includes('class="py-trace py-events"'),
     'timeline has line rows');
-  assert(inlineOf(s1, 'py-events') === false && inlineOf(s1, 'py-trace') === false,
-    'timeline and coverage are inspector-only');
+  assert(inlineOf(s1, 'py-events') === false, 'timeline is inspector-only');
+  assert(panelOf(s1, 'py-trace') === undefined, 'no separate hit-count table');
 
   // 3. clean renderBlockResults: console only, no duplicated timeline.
   const win = new Window();
@@ -122,8 +119,8 @@ async function main(): Promise<void> {
   assert(v2.get('squares')?.sub?.includes('len 5') === true,
     `squares is a list of 5 (${v2.get('squares')?.sub})`);
   // the loop header ran six times (five iterations + the failing range test)
-  assert(traceRows(s2).find((r) => r.line === 2)?.hits === 6,
-    `loop header hit 6 times (${traceRows(s2).find((r) => r.line === 2)?.hits})`);
+  assert(lineRows(s2).filter((tr) => tr.dataset.line === '2').length === 6,
+    'timeline shows the loop header six times');
   const loopEvents = htmlOf(s2, 'py-events');
   assert(loopEvents.includes('py-chip') && loopEvents.includes('squares'),
     'timeline chips show the live names');
@@ -162,7 +159,7 @@ async function main(): Promise<void> {
   const st4 = await s6.step();
   assert(st4.ran === false && st4.result?.finished === true && st4.result.steps === 0,
     'a step after the end does not run');
-  assert(traceRows(s6).filter((r) => r.hits > 0).length === 3,
+  assert(lineRows(s6).length === 3,
     'all three lines were executed, one statement per step');
 
   // 7. generator across steps: yields and resumes land in the timeline.
@@ -219,8 +216,8 @@ async function main(): Promise<void> {
   const tb = panelOf(se, 'py-traceback');
   assert(tb?.kind === 'listing' && tb.rows.some((r) => r.current === true && r.line === 2),
     'traceback marks the failing frame (line 2)');
-  assert(domOf(htmlOf(se, 'py-trace')).querySelector('tr.py-failed') !== null,
-    'coverage marks the failing line');
+  assert(domOf(htmlOf(se, 'py-events')).querySelector('tr.py-failed') !== null,
+    'timeline marks the failing line');
 
   // 11. SystemExit is a clean terminal exit: exit code, no traceback panels.
   const sx = makeSession();
@@ -308,8 +305,8 @@ async function main(): Promise<void> {
     `third block still sees the live namespace (got ${JSON.stringify(consoleText(sh))})`);
 
   // 16b. a shared session keeps earlier definitions alive, but their line
-  //      numbers belong to another block's source: this block's timeline and
-  //      coverage must describe this block only.
+  //      numbers belong to another block's source: this block's timeline
+  //      must describe this block only.
   const shf = makeSession();
   const shf1 = await shf.load('def f(n):\n    x = n * 2\n    return x\n');
   assert(shf1.ok, `shared-function block1 loads (${JSON.stringify(shf1)})`);
@@ -324,8 +321,8 @@ async function main(): Promise<void> {
   'shared session timeline traces only the current block\'s lines');
   assert(sharedEvents.includes('<span class="py-name">y</span> = <span class="py-val">6</span>'),
     'shared function call result lands on the current block\'s line');
-  assert(traceRows(shf).map((row) => row.line).join(',') === '1',
-    'shared session coverage lists only the current block\'s lines');
+  assert(lineRows(shf).map((tr) => Number(tr.dataset.line)).join(',') === '1',
+    'shared session timeline lists only the current block\'s lines');
 
   // 17. failed resume: the panels must not keep describing the previous
   //     block, and the live namespace must survive for the next resume.

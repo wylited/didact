@@ -1264,7 +1264,7 @@ code.lw-inline {
 .lw-html svg { max-width: 100%; height: auto; }
 .lw-results > * + * { margin-top: 0.45rem; }
 
-/* Python x-ray tables: source-order coverage and the execution timeline. */
+/* Python x-ray: the execution timeline. */
 
 .lw-html .py-flow {
   font-family: var(--lw-mono);
@@ -1288,9 +1288,8 @@ code.lw-inline {
 }
 .lw-html .py-trace tr + tr > td { border-top: 1px solid var(--lw-hairline); }
 
-/* Muted gutters: source line number and hit count. */
-.lw-html .py-num,
-.lw-html .py-hits {
+/* Muted source-line gutter. */
+.lw-html .py-num {
   width: 1%;
   white-space: nowrap;
   text-align: right;
@@ -1298,8 +1297,6 @@ code.lw-inline {
   font-variant-numeric: tabular-nums;
   user-select: none;
 }
-.lw-html .py-unhit .py-num,
-.lw-html .py-unhit .py-hits { opacity: 0.55; }
 
 .lw-html .py-code {
   white-space: pre-wrap;
@@ -1331,9 +1328,7 @@ code.lw-inline {
 .lw-html .py-name { font-weight: 700; color: var(--lw-ink); }
 .lw-html .py-val { color: var(--lw-prose); }
 
-/* Current row and failure row. */
-.lw-html .py-current > td { background: var(--lw-tint); }
-.lw-html .py-current > td:first-child { box-shadow: inset 2px 0 0 var(--lw-ink); }
+/* Failing line and exception row. */
 .lw-html .py-failed > td {
   background: var(--lw-error-bg);
   color: var(--lw-error);
@@ -1363,14 +1358,7 @@ code.lw-inline {
   color: var(--lw-gray);
   font-size: 0.68rem;
 }
-.lw-html td.py-more { padding: 0.3rem; }
 .lw-html div.py-more { padding: 0.35rem 0.3rem 0; }
-.lw-html .py-fail {
-  font-size: 0.7rem;
-  color: var(--lw-error);
-  border-top: 1px solid var(--lw-hairline);
-  padding: 0.3rem 0.3rem 0;
-}
 
 @media (max-width: 899px) {
   .lw-html .py-trace { font-size: 0.7rem; }

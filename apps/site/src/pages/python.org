@@ -1,7 +1,7 @@
 #+TITLE: Python, X-Rayed Live
 #+SUBTITLE: Real CPython 3.14 on Pyodide with execution traces, grouped variables, type drift, and shared sessions
 
-Every Python block runs on real CPython 3.14 compiled to [[file:wasm.org][WebAssembly]] (Pyodide, ~13 MB cached locally). A block's output — the text under it, including every =#+RESULTS:= block on this page — is exactly stdout and stderr; the inspector lives in the right-hand panel. Each run instruments the block and fills that panel with *Execution · lines + data* (a run-order timeline: each line after it runs, with the values it produced, plus calls, returns, yields and the failure), *Lines · hit counts* (source-order coverage with loop and branch summaries), *Variables · grouped* (scalars, collections with lengths, functions, classes, including =same object as= aliases), *Types · declared vs observed* (argument and return types seen at call time), *Traceback* / *Locals · every frame* on errors, and *Console · stdout + stderr*. Press *Step* (or Shift+Enter) instead of *Run* to execute one top-level statement at a time; the inspector refreshes after each statement.
+Every Python block runs on real CPython 3.14 compiled to [[file:wasm.org][WebAssembly]] (Pyodide, ~13 MB cached locally). A block's output — the text under it, including every =#+RESULTS:= block on this page — is exactly stdout and stderr; the inspector lives in the right-hand panel. Each run instruments the block and fills that panel with *Execution · lines + data* (a run-order timeline: each line after it runs, with the values it produced, plus calls, returns, yields and the failure; the header summarizes loop iterations and branch arms), *Variables · grouped* (scalars, collections with lengths, functions, classes, including =same object as= aliases), *Types · declared vs observed* (argument and return types seen at call time), *Traceback* / *Locals · every frame* on errors, and *Console · stdout + stderr*. Press *Step* (or Shift+Enter) instead of *Run* to execute one top-level statement at a time; the inspector refreshes after each statement.
 
 * Execution traces and loop-variable scope
 
@@ -44,7 +44,7 @@ In Python, a =for= loop does not create its own block scope: the loop variable =
 }
 #+END_SRC
 
-Run =squares= and inspect *Lines · hit counts*: line 3 executes 5 times while lines 1 and 4 execute once. *Execution · lines + data* replays the same run in order, showing the value =n= produced after each loop line; then check *Variables · grouped* to see both =squares= (=list · len 5=) and ~n = 5~.
+Run =squares= and inspect *Execution · lines + data*: it replays the run in order, showing the value =n= produced after each loop line — line 3 appears five times, lines 1 and 4 once — and its header reads =loop at line 2: 5 iterations=. Then check *Variables · grouped* to see both =squares= (=list · len 5=) and ~n = 5~.
 
 #+NAME: squares
 #+BEGIN_SRC python
@@ -57,7 +57,7 @@ print("squares:", squares, "last n:", n)
 #+RESULTS:
 : squares: [1, 4, 9, 16, 25] last n: 5
 
-*Try editing:* replace =n * n= with =10 // (n - 3)= and hit *Run*. The x-ray switches to failure mode: *Lines · hit counts* highlights the exact failing row, *Execution · lines + data* ends with the exception row, *Traceback* hides Pyodide's internals to show only your lesson frame, and *Locals · every frame* reveals ~n = 3~ at the moment =ZeroDivisionError= fired.
+*Try editing:* replace =n * n= with =10 // (n - 3)= and hit *Run*. The x-ray switches to failure mode: *Execution · lines + data* marks the failing line and ends with the exception row, *Traceback* hides Pyodide's internals to show only your lesson frame, and *Locals · every frame* reveals ~n = 3~ at the moment =ZeroDivisionError= fired.
 
 * Type annotations vs runtime values
 
@@ -157,24 +157,3 @@ print("cache size =", len(cache))
 : cache size = 7
 
 *Try editing:* modify ~cache[10] = fib(10)~ in the second block and re-run to watch =cache= grow in place across runs. Click *Reset* to wipe the shared session cleanly.
-
-* Exercise: sum of squares
-
-Verify the formula $sum_(n=0)^4 n^2 = 30$ with a generator expression, then experiment by changing =range(5)= to =range(11)= (watch *Lines · hit counts* count the extra iterations) and clicking *Revert* when ready.
-
-#+NAME: ex-sum-squares
-#+EXERCISE: Sum the squares of 0 through 4
-#+CHECK: 30
-#+BEGIN_SRC python
-print(sum(n * n for n in range(5)))
-#+END_SRC
-
-#+BEGIN_HINT
-=sum(n * n for n in range(5))= computes $0^2 + 1^2 + 2^2 + 3^2 + 4^2 = 30$ without allocating an intermediate list.
-#+END_HINT
-
-#+BEGIN_SOLUTION
-#+BEGIN_SRC python
-print(sum(n * n for n in range(5)))
-#+END_SRC
-#+END_SOLUTION

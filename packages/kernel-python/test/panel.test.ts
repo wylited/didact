@@ -2,9 +2,9 @@
 //
 // Everything asserted here is a rule the panel has to obey, checked by
 // construction: the event parser's validation, the exact bytes of every
-// timeline/coverage row, escaping, the row cap, panel order and inline
-// flags, grouping, aliasing, all-frame locals and results. No Pyodide, no
-// DOM, no snapshots — a failure names the rule.
+// timeline row, escaping, the row cap, panel order and inline flags,
+// grouping, aliasing, all-frame locals and results. No Pyodide, no DOM, no
+// snapshots — a failure names the rule.
 import { describe, expect, it } from 'vitest';
 import {
   annotationFields,
@@ -17,7 +17,6 @@ import {
   parseEvents,
   progressPanel,
   sourceLines,
-  traceHtml,
   tracebackRows,
   varRow,
   type AnnotationRow,
@@ -26,7 +25,6 @@ import {
   type FailureData,
   type FlowData,
   type RawEventData,
-  type TraceRow,
   type VarInfo,
   type XrayData,
 } from '../src/xray';
@@ -166,7 +164,7 @@ describe('eventsHtml', () => {
       + '<tr class="py-exc py-depth-0 py-failed" data-kind="exception" data-line="2">'
         + '<td class="py-num">2</td><td class="py-code" colspan="2">✗ ZeroDivisionError: division by zero</td></tr>'
       + '</tbody></table>';
-    expect(eventsHtml(data, source, 2)).toBe(expected);
+    expect(eventsHtml(data, source, null, 2)).toBe(expected);
   });
 
   it('marks only line rows on the failure line as failed', () => {
@@ -176,7 +174,7 @@ describe('eventsHtml', () => {
         { kind: 'line', line: 3, fn: 'f', depth: 2, data: [] },
         { kind: 'line', line: 4, fn: 'f', depth: 2, data: [] },
       ],
-    }, source, 4);
+    }, source, null, 4);
     expect(html).toContain('<tr class="py-line py-depth-2" data-kind="line" data-line="3">');
     expect(html).toContain('<tr class="py-line py-depth-2 py-failed" data-kind="line" data-line="4">');
   });
@@ -189,7 +187,7 @@ describe('eventsHtml', () => {
         { kind: 'line', line: 2, fn: 'f', depth: -2, data: [] },
         { kind: 'line', line: 3, fn: 'f', depth: 6, data: [] },
       ],
-    }, source);
+    }, source, null);
     expect(html).toContain('class="py-line py-depth-6"');
     expect(html).toContain('class="py-line py-depth-0"');
     expect(html.match(/py-depth-6/g)).toHaveLength(2);
@@ -208,7 +206,7 @@ describe('eventsHtml', () => {
       lines: 1,
       elapsedMs: 0,
       calls: [],
-    }, ['if a < b and "x":']);
+    }, ['if a < b and "x":'], null);
     expect(html).toContain('<td class="py-code">if a &lt; b and &quot;x&quot;:</td>');
     expect(html).toContain('<span class="py-name">&lt;x&gt;</span> = <span class="py-val">&amp;&quot;</span>');
     expect(html).toContain('→ &lt;f&gt;(a=&lt;1&gt;)');
@@ -226,9 +224,10 @@ describe('eventsHtml', () => {
     const html = eventsHtml(
       { events, truncated: false, lines: 405, elapsedMs: 0, calls: [] },
       Array.from({ length: 405 }, (_, i) => `x${i + 1} = ${i + 1}`),
+      null,
     );
     expect(html.match(/data-kind="line"/g)).toHaveLength(400);
-    expect(html).toContain('<tr class="py-more"><td colspan="3">… 5 more events recorded · 405 lines executed</td></tr>');
+    expect(html).toContain('<tr class="py-more"><td colspan="3">… 5 more events recorded</td></tr>');
     expect(html).not.toContain('<td class="py-num">401</td>');
   });
 
@@ -236,13 +235,39 @@ describe('eventsHtml', () => {
     const html = eventsHtml(
       { events: [{ kind: 'line', line: 1, fn: 'f', depth: 0, data: [] }], truncated: true, lines: 10, elapsedMs: 0, calls: [] },
       ['x = 1'],
+      null,
     );
     expect(html.startsWith('<div class="py-flow">10 lines executed · data trace stopped at the event budget</div>')).toBe(true);
     expect(html.endsWith('</tbody></table><div class="py-more">data trace stopped at the event budget</div>')).toBe(true);
   });
 
+  it('carries the loop and branch sentence as its header when flow is supplied', () => {
+    const html = eventsHtml(data, source, flow({
+      hits: 6, loops: [[2, 2]], branches: [[3, [1, 0]]],
+    }));
+    expect(html.startsWith(
+      '<div class="py-flow">6 lines executed · loop at line 2: 2 iterations · if at line 3: then 1×, else 0×</div>',
+    )).toBe(true);
+    // the flow sentence already reports truncation; no duplicate note
+    const truncated = eventsHtml({ ...data, truncated: true }, source, flow({
+      hits: 6, dataTruncated: true,
+    }));
+    expect(truncated).not.toContain('<div class="py-more">data trace stopped');
+  });
+
+  it('caps a source line so one minified row cannot flood the panel', () => {
+    const long = 'x = "' + 'a'.repeat(300) + '"';
+    const parsed = parseEvents({
+      events: [['l', 1, '<module>', 0, []]],
+      truncated: false, lines: 1, elapsed_ms: 0, calls: [],
+    });
+    const timeline = eventsHtml(parsed!, [long], null);
+    expect(timeline).toContain('…');
+    expect(timeline).not.toContain('a'.repeat(160));
+  });
+
   it('renders an empty timeline without inventing rows', () => {
-    expect(eventsHtml({ events: [], truncated: false, lines: 0, elapsedMs: 0, calls: [] }, []))
+    expect(eventsHtml({ events: [], truncated: false, lines: 0, elapsedMs: 0, calls: [] }, [], null))
       .toBe('<div class="py-flow">no lines executed</div><table class="py-trace py-events"><tbody></tbody></table>');
   });
 });
@@ -378,90 +403,6 @@ describe('flowSummary', () => {
   });
 });
 
-describe('traceHtml', () => {
-  const source = sourceLines("squares = []\nfor n in range(1, 3):\n    squares.append(n)\nprint(squares)\n");
-  const rows: TraceRow[] = [
-    { line: 1, stmt: 1, hits: 1, outer: true, end: 1 },
-    { line: 2, stmt: 2, hits: 3, outer: true, end: 3, loop: 2, head: true },
-    { line: 3, stmt: 2, hits: 2, loop: 2, tail: true },
-    { line: 4, stmt: 3, hits: 1, outer: true, end: 4 },
-  ];
-
-  it('renders one row per line in source order with its hit count and text', () => {
-    const html = traceHtml(rows, source, flow({ hits: 7, loops: [[2, 2]] }));
-    expect(html).toContain('<td class="py-num">1</td><td class="py-hits">1</td><td class="py-code">squares = []</td>');
-    expect(html).toContain('<td class="py-num">2</td><td class="py-hits">3</td><td class="py-code">for n in range(1, 3):</td>');
-    expect(html).toContain('<td class="py-num">3</td><td class="py-hits">2</td><td class="py-code">    squares.append(n)</td>');
-    // the flow sentence leads the section
-    expect(html.startsWith('<div class="py-flow">7 lines executed · loop at line 2: 2 iterations</div>')).toBe(true);
-  });
-
-  it('renders function-body lines exactly like top-level lines', () => {
-    const html = traceHtml(
-      [{ line: 2, stmt: 1, hits: 2, name: 'fib' }],
-      ['def fib(n):', '    return n'],
-      flow({ hits: 2 }),
-    );
-    expect(html).toContain('<tr class="py-row" data-line="2" data-hits="2"><td class="py-num">2</td><td class="py-hits">2</td>');
-    expect(html).toContain('<td class="py-code">    return n</td>');
-  });
-
-  it('marks the failing line as failed and never also as current', () => {
-    const html = traceHtml(rows, source, flow({ hits: 7 }), { current: 4, failureLine: 4 });
-    const failed = html.match(/<tr class="([^"]*py-failed[^"]*)"/);
-    expect(failed).not.toBeNull();
-    expect(failed![1]).not.toContain('py-current');
-    expect(html).not.toMatch(/class="[^"]*py-current/);
-  });
-
-  it('marks the current line when there is no failure', () => {
-    const html = traceHtml(rows, source, flow({ hits: 7 }), { current: 3 });
-    expect(html).toContain('<tr class="py-row py-current" data-line="3" data-hits="2"');
-  });
-
-  it('prints the exception under the table on the failing line', () => {
-    const html = traceHtml(rows, source, flow({ hits: 7 }), {
-      failureLine: 3,
-      failure: { error: 'ValueError: <bad>', traceback: [['<module>', 3]] },
-    });
-    expect(html).toContain('<div class="py-fail">ValueError: &lt;bad&gt;</div>');
-    expect(html).toMatch(/<tr class="py-row [^"]*py-failed/);
-  });
-
-  it('escapes the source text and the tooltip text', () => {
-    const html = traceHtml([{ line: 1, stmt: 1, hits: 1, outer: true, name: 'f<' }], ['if a < b and "x":'], flow());
-    expect(html).toContain('if a &lt; b and &quot;x&quot;:');
-    expect(html).toContain('data-tip="statement · defines f&lt;"');
-  });
-
-  it('gives every row a data-tip only when there is something to say', () => {
-    const html = traceHtml(rows, source, flow());
-    expect(html).toMatch(/<tr class="[^"]*py-outer[^"]*" data-line="\d+" data-hits="\d+" data-tip="top-level statement">/);
-    expect(html).toMatch(/data-tip="top-level statement · loop header · one hit per iteration of the loop at line 2"/);
-    expect(html).toMatch(/data-tip="loop body's last line · one hit per pass through the loop at line 2"/);
-    expect(html).toContain('<tr class="py-row" data-line="3" data-hits="2" data-tip=');
-  });
-
-  it('still shows a plain row without a role tip', () => {
-    const html = traceHtml([{ line: 1, stmt: 1, hits: 0 }], ['x = 1'], flow());
-    expect(html).toContain('<tr class="py-row py-unhit" data-line="1" data-hits="0"><td class="py-num">1</td><td class="py-hits">·</td>');
-  });
-
-  it('caps a source line so one minified row cannot flood the panel', () => {
-    const long = 'x = "' + 'a'.repeat(300) + '"';
-    const html = traceHtml([{ line: 1, stmt: 1, hits: 1 }], [long], flow({ hits: 1 }));
-    expect(html).toContain('…');
-    expect(html).not.toContain('a'.repeat(160));
-    const events = parseEvents({
-      events: [['l', 1, '<module>', 0, []]],
-      truncated: false, lines: 1, elapsed_ms: 0, calls: [],
-    });
-    const timeline = eventsHtml(events!, [long]);
-    expect(timeline).toContain('…');
-    expect(timeline).not.toContain('a'.repeat(160));
-  });
-});
-
 describe('tracebackRows', () => {
   it('lists frames innermost last and marks the deepest as current', () => {
     const rows = tracebackRows({ error: 'ZeroDivisionError: division by zero', traceback: [['<module>', 9], ['f', 2]] });
@@ -555,7 +496,6 @@ describe('progressPanel', () => {
 describe('buildPanels', () => {
   const base: XrayData = {
     source: ['x = 1'],
-    trace: [{ line: 1, stmt: 1, hits: 1, outer: true, end: 1 }],
     flow: flow({ hits: 1 }),
     vars: new Map([['x', v('scalar', 'int', '1')]]),
     prevVars: new Map(),
@@ -598,21 +538,21 @@ describe('buildPanels', () => {
       annotations: [['x', 'int', 'int', true]],
     });
     expect(ids(panels)).toEqual([
-      'py-progress', 'py-events', 'py-trace', 'py-results', 'py-traceback',
+      'py-progress', 'py-events', 'py-results', 'py-traceback',
       'py-vars', 'py-locals', 'py-annotations', 'py-console',
     ]);
     expect(panels.map((p) => p.title)).toEqual([
-      'Progress · last run', 'Execution · lines + data', 'Lines · hit counts',
+      'Progress · last run', 'Execution · lines + data',
       'Results · expression values', 'Traceback', 'Variables · grouped',
       'Locals · every frame', 'Types · declared vs observed',
       'Console · stdout + stderr',
     ]);
   });
 
-  it('marks only the two timeline tables as non-inline', () => {
+  it('marks only the timeline table as non-inline', () => {
     const panels = buildPanels({ ...base, events });
     for (const panel of panels) {
-      if (panel.id === 'py-events' || panel.id === 'py-trace') {
+      if (panel.id === 'py-events') {
         expect(panel.kind === 'html' ? panel.inline : 'not html').toBe(false);
       } else {
         expect(panel.kind === 'html' ? panel.inline : undefined).toBeUndefined();
@@ -620,18 +560,17 @@ describe('buildPanels', () => {
     }
   });
 
-  it('omits sections with nothing to say and never renders the old stack panel', () => {
+  it('omits sections with nothing to say and never renders the old tables', () => {
     const empty: XrayData = {
-      source: [], trace: null, flow: null, vars: new Map(), prevVars: null,
+      source: [], flow: null, vars: new Map(), prevVars: null,
       failure: null, annotations: [], console: '', running: false,
       events: null, results: null,
     };
     expect(buildPanels(empty)).toEqual([
       { kind: 'console', id: 'py-console', title: 'Console · stdout + stderr', text: '' },
     ]);
-    expect(ids(buildPanels(base))).toEqual(['py-trace', 'py-vars', 'py-console']);
-    expect(ids(buildPanels({ ...base, events }))).toEqual(['py-events', 'py-trace', 'py-vars', 'py-console']);
-    expect(ids(buildPanels({ ...base, trace: null }))).toEqual(['py-vars', 'py-console']);
+    expect(ids(buildPanels(base))).toEqual(['py-vars', 'py-console']);
+    expect(ids(buildPanels({ ...base, events }))).toEqual(['py-events', 'py-vars', 'py-console']);
     expect(ids(buildPanels({ ...base, flow: null }))).toEqual(['py-vars', 'py-console']);
   });
 
@@ -651,9 +590,8 @@ describe('buildPanels', () => {
     const traceback = panels.find((p) => p.id === 'py-traceback')!;
     expect(traceback.kind === 'listing' ? traceback.tip : '').toBe('ZeroDivisionError: division by zero');
     expect(traceback.kind === 'listing' ? traceback.rows.map((r) => r.current) : []).toEqual([true]);
-    const trace = panels.find((p) => p.id === 'py-trace')!;
-    expect(trace.kind === 'html' ? trace.html : '').toContain('<div class="py-fail">ZeroDivisionError: division by zero</div>');
-    expect(trace.kind === 'html' ? trace.html : '').toMatch(/<tr class="py-row[^"]*py-failed/);
+    const timeline = panels.find((p) => p.id === 'py-events')!;
+    expect(timeline.kind === 'html' ? timeline.html : '').toContain('py-failed');
   });
 
   it('renders expression results as one row per line, in source order', () => {
@@ -664,7 +602,7 @@ describe('buildPanels', () => {
       ['line 3', '[1, 4]', 'expression statement value'],
       ['line 5', "'ok'", 'expression statement value'],
     ]);
-    expect(ids(buildPanels({ ...base, results: [] }))).toEqual(['py-trace', 'py-vars', 'py-console']);
+    expect(ids(buildPanels({ ...base, results: [] }))).toEqual(['py-vars', 'py-console']);
   });
 
   it('lists every failing frame, innermost last, with its locals and omitted-frame note', () => {

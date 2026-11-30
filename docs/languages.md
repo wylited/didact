@@ -65,7 +65,7 @@ control-flow/state story of that language.
 | 11 | `prolog` | deep | goal stack (clause cursor), choice points, bindings, **Search** (last SLD transition with tip, next clause line, choice-point depth), output | substitution trail view |
 | 12 | `c` | basic | console (clang diagnostics), exit/size/compile fields, wasm hexdump | compiled-module disassembly with DWARF line map |
 | 13 | `cpp` | basic | same as `c` | same as `c` |
-| 14 | `python` | deep | **Progress**, **Execution · lines + data** (run-order timeline: post-line values, changed names, calls/returns/yields, failure), **Lines · hit counts** (coverage including function bodies, never-run rows, flow sentence), **Results · expression values**, **Traceback**, **Variables · grouped** (aliasing as `same object as …`), **Locals · every frame**, **Types · declared vs observed** (argument/return types actually seen), console; statement stepping (Step button or Shift+Enter); see §4 | breakpoints and watch expressions |
+| 14 | `python` | deep | **Progress**, **Execution · lines + data** (run-order timeline: post-line values, changed names, calls/returns/yields, failure, loop/branch header), **Results · expression values**, **Traceback**, **Variables · grouped** (aliasing as `same object as …`), **Locals · every frame**, **Types · declared vs observed** (argument/return types actually seen), console; statement stepping (Step button or Shift+Enter); see §4 | breakpoints and watch expressions |
 | 15 | `typst` | basic | rendered page (`html`), diagnostics/warnings console, page count + compile time | layout boxes via Typst query API |
 | 16 | `elisp` | good | control stack, buffer fields/text, lexical and dynamic environments, Lisp-2 symbol cells, hooks, keymaps, output | dynamic vs lexical closure comparison; macro expansion is steppable |
 | 17 | `fortran` | deep | workspace with declared type/shape, module variables, **Arrays** (last write, column-major flat addresses, lower bounds), loops, call stack, console | `ALLOCATE`/`DEALLOCATE` allocation map |
@@ -95,8 +95,7 @@ per statement.
 | section | kind | what it says |
 | --- | --- | --- |
 | **Progress · running / last run** | `fields` | top-level statements covered (`done/total`, percent, line range), lines executed, calls, active execution time; a budget row appears when a run was aborted |
-| **Execution · lines + data** | `html` | run-order timeline: one row per executed line with the values that line produced (changed names marked), plus call-argument, return, yield, and uncaught-exception rows; capped at 400 rows |
-| **Lines · hit counts** | `html` | source-order coverage over every lesson code object, function bodies included: hit count per line, never-executed rows, the failing row, and the flow sentence (`42 lines executed · loop at line 2: 5 iterations`) |
+| **Execution · lines + data** | `html` | run-order timeline: one row per executed line with the values that line produced (changed names marked), plus call-argument, return, yield, and uncaught-exception rows; capped at 400 rows. The header is the flow sentence (`42 lines executed · loop at line 2: 5 iterations`), so no separate hit-count table is needed |
 | **Results · expression values** | `fields` | value of each top-level expression statement, keyed by its line |
 | **Traceback** | `listing` | failure story restricted to lesson frames, failing frame marked |
 | **Variables · grouped** | `fields` | scalars, collections (`list · len 3 · 3 items`), functions, classes, modules, in a fixed order; changed marking, previews that keep the length, `id`, and `same object as …` for aliases |
@@ -139,7 +138,7 @@ next statement's first line as `pausedAt`, and `features.stepping` is true while
 `breakpoints` stays false.
 
 Shared sessions (`:session <name>`) keep earlier blocks' definitions alive in
-one namespace, but the trace and coverage describe the block you ran: the
+one namespace, but the trace describes the block you ran: the
 engine only traces code objects compiled for the current block. A function
 defined by an earlier block is a call into the shared namespace; its body is
 not re-mapped onto the current block's line numbers, and its call still lands

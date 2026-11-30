@@ -6,8 +6,8 @@
 // on fixed inputs — the tests are honest unit tests of the render logic, and
 // `test/toolkit.test.ts` separately checks the Python that feeds it.
 //
-// The event timeline and the coverage table are one contract:
-//   * raw event arrays (tk_events) are validated and flattened by
+// The execution timeline is one contract:
+//   * raw event arrays (`lw_events`) are validated and flattened by
 //     `parseEvents`, never rendered straight from the JSON;
 //   * every row hook (`py-line`, `py-call`, `py-data`, `py-chip`, …) is
 //     stable so the stylesheet can decorate it without knowing the content.
@@ -20,41 +20,6 @@
 import type { Field, ListingRow, Panel } from './types';
 
 // ─── the shapes the Python helper returns ──────────────────────────────────
-
-/** The `meta` object of one `lw_trace()` row — the row's flow role. */
-export interface TraceMeta {
-  line: number;
-  stmt: number;
-  hits: number;
-  end?: number;
-  outer?: boolean;
-  loop?: number;
-  head?: boolean;
-  gate?: boolean;
-  tail?: boolean;
-  branch?: number;
-  then?: boolean;
-  else?: boolean;
-  name?: string;
-}
-
-/** The flat row the panel renders: the helper's [line, stmt, hits, meta]
- *  arrays folded into one object (see `flattenTrace`). */
-export interface TraceRow extends TraceMeta {
-  /** The line begins a top-level statement. */
-  outer?: boolean;
-  /** The loop statement this line belongs to. */
-  loop?: number;
-  head?: boolean;
-  gate?: boolean;
-  tail?: boolean;
-  /** The `if` statement this line's arm belongs to. */
-  branch?: number;
-  then?: boolean;
-  else?: boolean;
-  /** A def/class name, for the row's tip. */
-  name?: string;
-}
 
 /** `lw_snapshot()` / `lw_events()` locals: name → grouped variable data. */
 export interface VarInfo {
@@ -227,7 +192,6 @@ export function parseEvents(raw: RawEventData | null): EventData | null {
 
 // ─── trace rendering ───────────────────────────────────────────────────────
 
-const MAX_TRACE_ROWS = 400;
 const MAX_EVENT_ROWS = 400;
 /** A panel row never carries a whole minified line: the editor has it. */
 const MAX_CODE_CHARS = 160;
@@ -239,42 +203,9 @@ export function codeText(source: readonly string[], line: number): string {
 const MAX_EVENT_DEPTH = 6;
 
 /**
- * `lw_trace()` returns parallel arrays per row — [line, stmt, hits, meta] —
- * which keeps the JSON compact; the panels want one flat object per row.
- * Rows are returned in the helper's order (source order).
- */
-export function flattenTrace(raw: readonly (readonly [number, number, number, TraceMeta | null])[]): TraceRow[] {
-  return raw.map(([line, stmt, hits, meta]) => ({
-    ...(meta ?? {}),
-    line,
-    stmt,
-    hits,
-  }));
-}
-
-function rowTip(row: TraceRow): string {
-  const parts: string[] = [];
-  if (row.outer === true) {
-    parts.push(row.name !== undefined && row.name !== ''
-      ? `statement · defines ${row.name}`
-      : 'top-level statement');
-  }
-  if (row.loop !== undefined) {
-    if (row.gate === true) parts.push(`loop test at line ${row.loop}`);
-    if (row.head === true) parts.push(`loop header · one hit per iteration of the loop at line ${row.loop}`);
-    if (row.tail === true) parts.push(`loop body's last line · one hit per pass through the loop at line ${row.loop}`);
-  }
-  if (row.branch !== undefined) {
-    if (row.then === true) parts.push(`then-arm of the if at line ${row.branch}`);
-    if (row.else === true) parts.push(`else-arm of the if at line ${row.branch}`);
-  }
-  return parts.join(' · ');
-}
-
-/**
- * The "Flow" summary, as one human sentence per fact (the panel's bytes
- * column stays free). Deterministic: loops and branches are listed in line
- * order, counts are integers.
+ * The "Flow" summary, as one human sentence per fact. Deterministic: loops
+ * and branches are listed in line order, counts are integers. It is the
+ * timeline's header — the event rows below it are the executions themselves.
  */
 export function flowSummary(flow: FlowData): string {
   if (
@@ -296,49 +227,6 @@ export function flowSummary(flow: FlowData): string {
   if (flow.dataTruncated) parts.push('data trace stopped at the event budget');
   if (flow.overflow) parts.push('execution stopped at the line budget');
   return parts.join(' · ');
-}
-
-/** The trace table plus the flow summary, as one `html` panel section. */
-export function traceHtml(
-  rows: readonly TraceRow[],
-  source: readonly string[],
-  flow: FlowData,
-  opts: { current?: number; failureLine?: number; failure?: FailureData | null } = {},
-): string {
-  const failure = opts.failure ?? null;
-  const esc = escapeHtml;
-  const body: string[] = [];
-  body.push(`<div class="py-flow">${esc(flowSummary(flow))}</div>`);
-  body.push('<table class="py-trace">');
-  let shown = 0;
-  for (const row of rows) {
-    if (shown >= MAX_TRACE_ROWS) {
-      body.push(`<tr><td colspan="3" class="py-more">… ${rows.length - shown} more lines</td></tr>`);
-      break;
-    }
-    const cls: string[] = ['py-row'];
-    if (row.hits === 0) cls.push('py-unhit');
-    if (opts.failureLine === row.line) cls.push('py-failed');
-    else if (opts.current === row.line) cls.push('py-current');
-    if (row.outer === true) cls.push('py-outer');
-    const hits = row.hits === 0 ? '·' : String(row.hits);
-    const text = esc(codeText(source, row.line));
-    const tip = rowTip(row);
-    const tipAttr = tip === '' ? '' : ` data-tip="${esc(tip)}"`;
-    body.push(
-      `<tr class="${cls.join(' ')}" data-line="${row.line}" data-hits="${row.hits}"${tipAttr}>` +
-      `<td class="py-num">${row.line}</td>` +
-      `<td class="py-hits">${hits}</td>` +
-      `<td class="py-code">${text}</td>` +
-      '</tr>',
-    );
-    shown++;
-  }
-  body.push('</table>');
-  if (failure !== null) {
-    body.push(`<div class="py-fail">${esc(failure.error)}</div>`);
-  }
-  return body.join('');
 }
 
 // ─── event timeline ────────────────────────────────────────────────────────
@@ -399,29 +287,39 @@ function eventRow(
 /**
  * The execution timeline: one row per event, source line in the first
  * column, line values as chips in the third. Resume rows are bookkeeping
- * (they carry no source position of their own) and are skipped.
+ * (they carry no source position of their own) and are skipped. The header
+ * is the flow sentence — loops and branches included — so the timeline
+ * replaces the old separate hit-count table.
  */
-export function eventsHtml(d: EventData, source: readonly string[], failureLine?: number): string {
+export function eventsHtml(
+  d: EventData,
+  source: readonly string[],
+  flow: FlowData | null,
+  failureLine?: number,
+): string {
   const esc = escapeHtml;
   const rows = d.events.filter((event) => event.kind !== 'resume');
   const shown = rows.slice(0, MAX_EVENT_ROWS);
-  const body: string[] = [];
-  body.push(`<div class="py-flow">${esc(flowSummary({
+  const summary: FlowData = flow ?? {
     hits: d.lines,
     overflow: false,
     dataTruncated: d.truncated,
     loops: [],
     branches: [],
-  }))}</div>`);
+  };
+  const body: string[] = [];
+  body.push(`<div class="py-flow">${esc(flowSummary(summary))}</div>`);
   body.push('<table class="py-trace py-events"><tbody>');
   for (const event of shown) body.push(eventRow(event, source, failureLine, esc));
   if (rows.length > shown.length) {
     body.push(
-      `<tr class="py-more"><td colspan="3">… ${rows.length - shown.length} more events recorded · ${d.lines} lines executed</td></tr>`,
+      `<tr class="py-more"><td colspan="3">… ${rows.length - shown.length} more events recorded</td></tr>`,
     );
   }
   body.push('</tbody></table>');
-  if (d.truncated) body.push('<div class="py-more">data trace stopped at the event budget</div>');
+  if (d.truncated && flow?.dataTruncated !== true) {
+    body.push('<div class="py-more">data trace stopped at the event budget</div>');
+  }
   return body.join('');
 }
 
@@ -627,7 +525,6 @@ export interface Progress {
 
 export interface XrayData {
   source: readonly string[];
-  trace: readonly TraceRow[] | null;
   flow: FlowData | null;
   vars: ReadonlyMap<string, VarInfo>;
   prevVars: ReadonlyMap<string, string> | null;
@@ -663,21 +560,7 @@ export function buildPanels(d: XrayData): Panel[] {
       title: 'Execution · lines + data',
       inline: false,
       tip: 'Every line, call, return and yield this block reached, in order; the chips are the values after that line ran.',
-      html: eventsHtml(d.events, d.source, failureLine),
-    });
-  }
-  if (d.trace !== null && d.flow !== null) {
-    panels.push({
-      kind: 'html',
-      id: 'py-trace',
-      title: 'Lines · hit counts',
-      inline: false,
-      tip: 'One row per source line, in order; the middle column counts executions. Rows never reached show ·.',
-      html: traceHtml(d.trace, d.source, d.flow, {
-        current: failureLine,
-        failureLine,
-        failure: d.failure,
-      }),
+      html: eventsHtml(d.events, d.source, d.flow, failureLine),
     });
   }
   if (d.results !== null && d.results !== undefined && d.results.length > 0) {
