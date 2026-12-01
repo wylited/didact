@@ -53,21 +53,38 @@ const refArg = flagValue('--ref');
 
 const configPath = resolve(root, configArg);
 if (!existsSync(configPath)) fail(`missing ${configArg} — run from the downstream repo root`);
-const config = JSON.parse(readFileSync(configPath, 'utf8'));
+const config = parseJson(configPath, configArg);
+if (typeof config !== 'object' || config === null) fail(`${configArg} must contain an object`);
 const source = resolve(
   root,
   process.env.DIDACT_DIR ?? config.source ?? '../didact',
 );
-const packages = config.packages ?? [];
+if (!Array.isArray(config.packages) || config.packages.length === 0) {
+  fail('config.packages must be a non-empty array');
+}
+if (!config.packages.every((name) => typeof name === 'string' && /^[a-z0-9-]+$/.test(name))) {
+  fail('config.packages entries must be package names (core, kernel-python, …)');
+}
+if (config.exclude !== undefined && !Array.isArray(config.exclude)) {
+  fail('config.exclude must be an array');
+}
+const packages = config.packages;
 const exclude = new Set(config.exclude ?? ['test', 'lesson', 'dist', 'node_modules']);
+if (!Array.isArray(config.files ?? [])) fail('config.files must be an array');
 const extraFiles = config.files ?? [];
 const versionPath = resolve(root, '.didact-version');
 const version = existsSync(versionPath)
-  ? JSON.parse(readFileSync(versionPath, 'utf8'))
+  ? parseJson(versionPath, '.didact-version')
   : null;
+if (checkOnly && (typeof version !== 'object' || version === null || typeof version.sha !== 'string')) {
+  fail('.didact-version has no sha — run `pnpm didact:sync` first');
+}
 
-if (packages.length === 0) fail('config.packages is empty');
-if (!existsSync(join(source, '.git'))) fail(`not a didact checkout: ${source}`);
+try {
+  git(['rev-parse', '--git-dir']);
+} catch {
+  fail(`not a didact checkout: ${source}`);
+}
 
 const sha = checkOnly
   ? version?.sha
@@ -116,6 +133,7 @@ function git(args, encoding) {
   return execFileSync('git', args, {
     cwd: source,
     encoding,
+    stdio: ['ignore', 'pipe', 'pipe'],
     maxBuffer: 128 * 1024 * 1024,
   });
 }
@@ -142,23 +160,31 @@ function requireCleanWorktree(ignoreForkChanges) {
     cwd: root,
     encoding: 'utf8',
   });
+  const records = raw.split('\0');
   const paths = [];
-  for (const record of raw.split('\0')) {
-    if (record.length < 4) continue;
+  for (let i = 0; i < records.length; i++) {
+    const record = records[i];
+    if (record === undefined || record.length < 4) continue;
     paths.push(record.slice(3));
+    // A rename/copy record is followed by the source path, which carries no
+    // XY prefix; both paths count as dirty.
+    if ((record[0] === 'R' || record[0] === 'C') && i + 1 < records.length) {
+      paths.push(records[++i]);
+    }
   }
+  const unique = [...new Set(paths)];
   const dirty = ignoreForkChanges
-    ? paths.filter(isFrameworkPath)
-    : paths;
+    ? unique.filter(isFrameworkPath)
+    : unique;
   if (dirty.length > 0) {
     fail(`downstream has uncommitted framework changes: ${dirty.join(', ')} — commit or stash before syncing`);
   }
 }
 
-/** A path the sync can read or write: an owned package entry, a mapped
- *  file, or the version file. Fork tests/lessons and the app are not. */
+/** A path the sync can read or write: an owned package entry or a mapped
+ *  file. Fork tests/lessons, the app and .didact-version (regenerated) are
+ *  not counted, so --allow-dirty works during an in-progress update. */
 function isFrameworkPath(path) {
-  if (path === '.didact-version') return true;
   if (extraFiles.some((mapping) => mapping.to === path)) return true;
   for (const name of packages) {
     const prefix = `packages/${name}/`;
@@ -186,6 +212,7 @@ function stageTree(stageDir, commit) {
     if (files.length === 0) fail(`didact ${commit} has no ${prefix}`);
 
     for (const { full, mode } of files) {
+      if (mode === '120000') fail(`didact ${commit} has symlink ${full}; symlinks are not supported`);
       const rel = full.slice(prefix.length + 1);
       const top = rel.split('/')[0];
       if (top === undefined || exclude.has(top)) continue;
@@ -207,6 +234,7 @@ function stageTree(stageDir, commit) {
       body = git(['show', `${commit}:${mapping.from}`]);
       const entry = String(git(['ls-tree', commit, '--', mapping.from], 'utf8')).trim();
       mode = entry.slice(0, entry.indexOf(' '));
+      if (mode === '120000') fail(`didact ${commit} has symlink ${mapping.from}; symlinks are not supported`);
     } catch {
       fail(`didact ${commit} has no ${mapping.from}`);
     }
@@ -324,6 +352,14 @@ function applyTree(staged) {
 function flagValue(name) {
   const at = argv.indexOf(name);
   return at >= 0 ? argv[at + 1] : undefined;
+}
+
+function parseJson(path, label) {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'));
+  } catch (error) {
+    fail(`cannot parse ${label}: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 function fail(message) {
