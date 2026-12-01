@@ -40,6 +40,7 @@
   --lw-frame: 119.4rem;
   --lw-gutter: 1.5rem;
   --lw-rail-w: 232px;
+  --lw-bottom-bar-h: 2.25rem;
   background: var(--lw-paper);
   color: var(--lw-prose);
   font-family: var(--lw-serif);
@@ -78,7 +79,84 @@
   .lw-site { --lw-frame: 154.7rem; --lw-gutter: 2.25rem; }
 }
 
-/* ---- navigation rail (clean white paper, hairline edge, collapsible) */
+/* ---- persistent lesson progress bar (viewport bottom) ---- */
+
+/* Reserve the bar's height after the article so the fixed bar never covers
+   the footer's last line. */
+.lw-site.lw-has-bottom-bar .lw-doc-pane {
+  padding-bottom: calc(4rem + var(--lw-bottom-bar-h));
+}
+
+.lw-bottom-bar {
+  position: fixed;
+  inset: auto 0 0 0;
+  z-index: 30;
+  background: var(--lw-paper);
+  border-top: 1px solid var(--lw-hairline);
+  color: var(--lw-gray);
+  font-family: var(--lw-serif);
+}
+
+/* slim reading line: hairline track, ink fill, clamped scroll fraction */
+.lw-reading-track {
+  height: 2px;
+  background: var(--lw-hairline);
+  overflow: hidden;
+}
+.lw-reading-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--lw-ink);
+  transition: width 140ms linear;
+}
+
+.lw-bottom-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  min-height: calc(var(--lw-bottom-bar-h) - 3px);
+  padding: 0 var(--lw-gutter);
+  line-height: 1.2;
+}
+
+.lw-bottom-position {
+  font-family: var(--lw-mono);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--lw-ink);
+}
+
+.lw-bottom-state {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  text-align: right;
+}
+.lw-bottom-state[data-complete='true'] { color: var(--lw-ink); }
+
+/* Sticky rails stop at the bar instead of running underneath it. */
+@media (min-width: 900px) {
+  .lw-site.lw-has-bottom-bar .lw-rail-nav,
+  .lw-site.lw-has-bottom-bar .lw-rail-right {
+    height: calc(100vh - var(--lw-bottom-bar-h));
+  }
+}
+
+@media (max-width: 899px) {
+  .lw-bottom-meta { padding: 0 0.9rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lw-reading-fill { transition: none; }
+}
+
+@media print {
+  .lw-bottom-bar { display: none; }
+  .lw-site.lw-has-bottom-bar .lw-doc-pane { padding-bottom: 4rem; }
+}
+
+/* ---- navigation rail (clean white paper, hairline edge, collapsible) ---- */
 
 .lw-rail-nav {
   width: var(--lw-rail-w);

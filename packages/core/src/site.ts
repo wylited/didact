@@ -28,6 +28,7 @@ import {
   pageSlugs,
   resolveLinkTarget,
 } from './site-index';
+import { readingProgress } from './site-progress';
 import {
   formatHash,
   isPlainClick,
@@ -213,6 +214,7 @@ export function mountSite(opts: MountOptions): SiteHandle {
   }
 
   root.classList.add('lw-site');
+  root.classList.add('lw-has-bottom-bar');
   if (opts.fonts === false) root.classList.add('lw-no-fonts');
 
   const releaseMathStyle = acquireMathStyle(
@@ -522,6 +524,47 @@ export function mountSite(opts: MountOptions): SiteHandle {
     }
   }
 
+  // ---- persistent lesson progress bar ----
+  // Two independent signals: the rAF-throttled reading line (document
+  // geometry) and the route-driven text (page position + page state).
+  let readingFrame: number | null = null;
+
+  function renderReading(): void {
+    const percent = Math.round(readingProgress({
+      scrollTop: win.scrollY,
+      scrollHeight: doc.documentElement.scrollHeight,
+      viewportHeight: win.innerHeight,
+    }) * 100);
+    chrome.readingFill.style.width = `${percent}%`;
+    chrome.readingTrack.setAttribute('aria-valuenow', String(percent));
+    chrome.readingTrack.setAttribute('aria-valuetext', `${percent}% read`);
+  }
+
+  function scheduleReading(): void {
+    if (readingFrame !== null) return;
+    readingFrame = win.requestAnimationFrame(() => {
+      readingFrame = null;
+      if (!disposed) renderReading();
+    });
+  }
+
+  function renderBottomState(): void {
+    if (active < 0) return;
+    const state = pageState(active);
+    chrome.bottomPosition.textContent = `${active + 1} / ${pages.length}`;
+    chrome.bottomPosition.setAttribute(
+      'aria-label',
+      `Lesson ${active + 1} of ${pages.length}`,
+    );
+    chrome.bottomState.textContent = state.hasExercises
+      ? `Exercises ${state.passed} / ${state.total}`
+      : state.complete ? 'Complete' : 'Not complete';
+    chrome.bottomState.dataset.complete = String(state.complete);
+  }
+
+  win.addEventListener('scroll', scheduleReading, { passive: true });
+  win.addEventListener('resize', scheduleReading, { passive: true });
+
   /** The lazy loader for page `index`, unless its artifacts are cached. */
   function pageLoader(
     index: number,
@@ -594,6 +637,7 @@ export function mountSite(opts: MountOptions): SiteHandle {
         const progress = progressFor(pageKey);
         progress.manual = !progress.manual;
         store.writeProgress(pageKey, progress);
+        renderBottomState();
       },
       onRefreshNav: () => refreshNavCompletion(),
       onInternalLinkClick: (href, event) => handleInternalLinkClick(href, event),
@@ -613,6 +657,7 @@ export function mountSite(opts: MountOptions): SiteHandle {
         if (!had) store.writeProgress(pageKey, progress);
         refreshActiveFooter?.();
         refreshNavCompletion();
+        renderBottomState();
       }
       try {
         opts.onExerciseResult?.({ ...outcome, pageKey, pageIndex: index });
@@ -698,6 +743,7 @@ export function mountSite(opts: MountOptions): SiteHandle {
       else a.removeAttribute('aria-current');
     }
     refreshNavCompletion();
+    renderBottomState();
   }
 
   function emitNavigate(index: number, section: string | null): void {
@@ -727,11 +773,13 @@ export function mountSite(opts: MountOptions): SiteHandle {
       const entry = toc.items[sectionIdx]!;
       openAncestorFolds(entry.heading);
       entry.heading.scrollIntoView({ behavior: changed || initial ? 'auto' : 'smooth' });
+      renderReading();
       toc.setActive(sectionIdx);
       emitNavigate(pageIndex, entry.slug);
       return entry.slug;
     }
     win.scrollTo({ top: 0, behavior: changed || initial ? 'auto' : 'smooth' });
+    renderReading();
     toc.setActive(0);
     emitNavigate(pageIndex, null);
     return null;
@@ -927,6 +975,10 @@ export function mountSite(opts: MountOptions): SiteHandle {
       settleRoute();
       setRouteBusy(false);
       disposeTooltips();
+      if (readingFrame !== null) win.cancelAnimationFrame(readingFrame);
+      readingFrame = null;
+      win.removeEventListener('scroll', scheduleReading);
+      win.removeEventListener('resize', scheduleReading);
       if (routing === 'hash') win.removeEventListener('hashchange', onHashChange);
       chrome.docPane.removeEventListener('click', onDocPaneClick);
       for (const block of blocks) block.dispose();
@@ -939,6 +991,7 @@ export function mountSite(opts: MountOptions): SiteHandle {
       root.replaceChildren();
       root.classList.remove(
         'lw-site',
+        'lw-has-bottom-bar',
         'lw-no-fonts',
         'lw-panel-attached',
         'lw-nav-left',

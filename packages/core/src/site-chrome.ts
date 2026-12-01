@@ -23,6 +23,11 @@ export interface SiteChrome {
   railRight: HTMLElement;
   panelPane: HTMLElement;
   layout: HTMLElement;
+  bottomBar: HTMLElement;
+  readingTrack: HTMLElement;
+  readingFill: HTMLElement;
+  bottomPosition: HTMLElement;
+  bottomState: HTMLElement;
 }
 
 export interface SiteChromeConfig {
@@ -146,7 +151,9 @@ export function createSiteChrome(root: HTMLElement, config: SiteChromeConfig): S
   const layout = doc.createElement('div');
   layout.className = 'lw-layout';
   layout.append(rail, docPane, railRight);
-  root.append(layout, revealBtn);
+
+  const bottom = buildBottomBar(doc);
+  root.append(layout, revealBtn, bottom.bar);
 
   return {
     rail,
@@ -165,7 +172,53 @@ export function createSiteChrome(root: HTMLElement, config: SiteChromeConfig): S
     railRight,
     panelPane,
     layout,
+    bottomBar: bottom.bar,
+    readingTrack: bottom.readingTrack,
+    readingFill: bottom.readingFill,
+    bottomPosition: bottom.bottomPosition,
+    bottomState: bottom.bottomState,
   };
+}
+
+/** Persistent lesson progress bar pinned to the viewport bottom: a slim
+ *  reading line over one compact text row (page position, lesson state). */
+export function buildBottomBar(doc: Document): {
+  bar: HTMLElement;
+  readingTrack: HTMLElement;
+  readingFill: HTMLElement;
+  bottomPosition: HTMLElement;
+  bottomState: HTMLElement;
+} {
+  const bar = doc.createElement('div');
+  bar.className = 'lw-bottom-bar';
+  bar.dataset.test = 'bottom-bar';
+
+  const readingTrack = doc.createElement('div');
+  readingTrack.className = 'lw-reading-track';
+  readingTrack.dataset.test = 'reading-progress';
+  readingTrack.setAttribute('role', 'progressbar');
+  readingTrack.setAttribute('aria-label', 'Lesson reading progress');
+  readingTrack.setAttribute('aria-valuemin', '0');
+  readingTrack.setAttribute('aria-valuemax', '100');
+  readingTrack.setAttribute('aria-valuenow', '0');
+  readingTrack.setAttribute('aria-valuetext', '0% read');
+  const readingFill = doc.createElement('div');
+  readingFill.className = 'lw-reading-fill';
+  readingFill.dataset.test = 'reading-fill';
+  readingTrack.appendChild(readingFill);
+
+  const meta = doc.createElement('div');
+  meta.className = 'lw-bottom-meta';
+  const bottomPosition = doc.createElement('span');
+  bottomPosition.className = 'lw-bottom-position';
+  bottomPosition.dataset.test = 'bottom-position';
+  const bottomState = doc.createElement('span');
+  bottomState.className = 'lw-bottom-state';
+  bottomState.dataset.test = 'bottom-state';
+  meta.append(bottomPosition, bottomState);
+
+  bar.append(readingTrack, meta);
+  return { bar, readingTrack, readingFill, bottomPosition, bottomState };
 }
 
 /** Unsupported-construct report for one page: a hairline band above the
