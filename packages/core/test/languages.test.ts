@@ -448,4 +448,54 @@ describe('block editor language loading', () => {
       parent.remove();
     }
   });
+
+  /** A keydown as CodeMirror's keymap sees it. */
+  function press(view: EditorView, key: string, shift = false): void {
+    view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', {
+      key,
+      shiftKey: shift,
+      bubbles: true,
+      cancelable: true,
+    }));
+  }
+
+  it('indents a python suite by four spaces on Enter', async () => {
+    const language = await loadEditorLanguage('python');
+    const parent = host();
+    const view = createBlockEditor({
+      ...base,
+      initialCode: 'def f():',
+      parent,
+      language,
+    });
+    try {
+      view.dispatch({ selection: { anchor: view.state.doc.length } });
+      press(view, 'Enter');
+      expect(view.state.doc.toString()).toBe('def f():\n    ');
+    } finally {
+      view.destroy();
+      parent.remove();
+    }
+  });
+
+  it('binds Tab to indent and Shift-Tab to dedent', async () => {
+    const language = await loadEditorLanguage('python');
+    const parent = host();
+    const view = createBlockEditor({
+      ...base,
+      initialCode: 'x = 1\n',
+      parent,
+      language,
+    });
+    try {
+      view.dispatch({ selection: { anchor: view.state.doc.length } });
+      press(view, 'Tab');
+      expect(view.state.doc.toString()).toBe('x = 1\n    ');
+      press(view, 'Tab', true);
+      expect(view.state.doc.toString()).toBe('x = 1\n');
+    } finally {
+      view.destroy();
+      parent.remove();
+    }
+  });
 });

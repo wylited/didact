@@ -18,7 +18,7 @@
 // adding @codemirror/lang-c, lang-lua, lang-sql or lang-wast would mean a
 // new dependency for incremental highlighting a lesson block does not need.
 
-import { StreamLanguage } from '@codemirror/language';
+import { StreamLanguage, indentUnit } from '@codemirror/language';
 import type { Extension } from '@codemirror/state';
 import type { Kernel } from './kernel';
 
@@ -50,7 +50,9 @@ const LOADERS: Partial<Record<Syntax, Loader>> = {
   },
   python: async () => {
     const { python } = await import('@codemirror/legacy-modes/mode/python');
-    return StreamLanguage.define(python);
+    // Python indentation is four spaces, and the stream mode's indent
+    // service reads this facet; without it CodeMirror inserts two.
+    return [StreamLanguage.define(python), indentUnit.of('    ')];
   },
   prolog: async () => (await import('./modes')).prologMode,
   regexp: async () => (await import('./modes')).regexpMode,

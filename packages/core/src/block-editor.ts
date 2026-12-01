@@ -2,7 +2,13 @@
 // undo/redo history, learner shortcuts (Mod-Enter / Shift-Enter),
 // current/error line decorations, and optional breakpoint gutter.
 
-import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
+import {
+  defaultKeymap,
+  history,
+  historyKeymap,
+  indentWithTab,
+} from '@codemirror/commands';
+import { indentOnInput } from '@codemirror/language';
 import {
   Compartment,
   EditorState,
@@ -239,8 +245,11 @@ export function createBlockEditor(config: BlockEditorConfig): EditorView {
     history(),
     // learner shortcuts take precedence over history and default keymaps
     keymap.of(learnerKeys),
+    // Tab indents (Shift-Tab dedents) instead of moving focus
+    keymap.of([indentWithTab]),
     keymap.of(historyKeymap),
     keymap.of(defaultKeymap),
+    indentOnInput(),
     languageCompartment.of(config.language ?? []),
     config.theme ?? ayuLight,
     marksField,
