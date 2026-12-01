@@ -48,6 +48,7 @@ embedded instance).
 | `--lw-frame` | `119.4rem` | `136.4rem` (≥ 1600px), `154.7rem` (≥ 2200px) | Maximum width of the 3-zone grid |
 | `--lw-gutter` | `1.5rem` | `1.75rem` (≥ 900px), `2rem` (≥ 1600px), `2.25rem` (≥ 2200px) | Horizontal padding inside the document column |
 | `--lw-rail-w` | `232px` | — (`.lw-nav-hidden` sets `width: 0` directly on `.lw-rail-nav`) | Width of the navigation rail |
+| `--lw-bottom-bar-h` | `2.25rem` | — | Height of the fixed lesson progress bar below the reading line |
 | `--lw-doc-measure` | `74ch` | `82ch` (≥ 1600px), `90ch` (≥ 2200px) | Maximum line measure for prose and lesson footer |
 
 Example — customize a mounted site's paper tint, font, and rail width without

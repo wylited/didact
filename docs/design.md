@@ -222,6 +222,19 @@ header buttons; its pressed state adds an ink border and underline, not a
 color change. The footer follows the document's measure (74/82/90ch) and
 fills the phone column below 900px.
 
+### Persistent lesson progress bar
+
+A fixed bottom bar spans the viewport: a 2px reading line over one compact
+row with the page position (`4 / 17`, mono, `Lesson 4 of 17` as its aria
+label) and the page state (`Exercises 3 / 5`, `Complete`, `Not complete`).
+The line is the clamped scroll fraction, updated in a rAF on scroll/resize
+and reset on navigation; short pages read as complete. The document pane
+reserves `4rem + --lw-bottom-bar-h`, and desktop rails stop above the bar so
+it never covers the footer or rail content. The track is a
+`role="progressbar"` with `aria-valuenow`/`aria-valuetext`; the bar is
+print-hidden and disables its width transition under
+`prefers-reduced-motion: reduce`.
+
 ### Hint and solution folds
 
 Folds are native `<details>`, closed by default, boxed by a 1px hairline
