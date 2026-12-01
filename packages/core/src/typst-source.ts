@@ -218,11 +218,33 @@ function findCodeClose(text: string, start: number): number {
   for (let i = start + 2; i < text.length; i++) {
     if (text[i] !== marker) continue;
     const next = i + 1 < text.length ? text[i + 1]! : '';
-    if (/[\w/]/.test(next) || /\s/.test(text[i - 1]!)) continue;
+    if (/[\w/([{"'+\-]/.test(next) || /\s/.test(text[i - 1]!)) continue;
+    if (marker !== '=') return i;
+    // An operator's `=` is content (`=a == b=`, `=x += 1=`); a span may still
+    // end after one (`=[a-z]+=`, `=a != b= and`), so only skip the spaced form.
+    if (next === '=' || (/\s|$/.test(next) && CODE_OP_PREV.test(text[i - 1]!))) continue;
     return i;
   }
   return -1;
 }
+
+/** Characters that make a preceding `=` part of an operator (`+=`, `<=`). */
+const CODE_OP_PREV = /[=!<>+\-*/%&|^:]/;
+/**
+ * A `=` that is code content, not a span close: preceded by whitespace, by an
+ * operator whose `=` continues (`+= `), or followed by something that starts
+ * an operand (`=`, a word, `/`, a bracket, a quote, `-`, `+`) rather than by
+ * the space or punctuation that ends a span.
+ */
+const CODE_BODY_EQ =
+  "(?<=\\s)=|(?<=[=!<>+\\-*/%&|^:])=(?=\\s|$)|=(?=[=\\w/(\\[{\"'+-])";
+/**
+ * One `=code=` span. A `=` ends it only when nothing suggests the expression
+ * continues: `=a == b=`, `=x += 1=`, `=nums = [1, 2]=` and
+ * `=round(x, ndigits=None)=` all stay whole. Shared with the renderer.
+ */
+export const RE_CODE_SPAN_SRC =
+  `=[^=\\s](?:[^=]|${CODE_BODY_EQ})*(?<!\\s)=(?![\\w/])`;
 
 /**
  * Org inline markup, mirrors `render.ts`'s RE_LINK / RE_INLINE exactly. The
@@ -231,8 +253,11 @@ function findCodeClose(text: string, start: number): number {
  * emphasis span. Border rules are copied verbatim: an opening marker may not
  * follow a word character or `/`, a closing marker may not precede one.
  */
-const RE_MARKUP =
-  /\[\[([^\[\]]+)\](?:\[([^\]]*)\])?\]|(?<![\w/])(\*[^*\s][^*]*\*|\/[^/\s][^/]*\/|=[^=\s][^=]*=|~[^~\s][^~]*~)(?![\w/])/g;
+const RE_MARKUP = new RegExp(
+  `\\[\\[([^\\[\\]]+)\\](?:\\[([^\\]]*)\\])?\\]` +
+    `|(?<![\\w/])(\\*[^*\\s][^*]*\\*|\\/[^/\\s][^/]*\\/|${RE_CODE_SPAN_SRC}|~[^~\\s][^~]*~)(?![\\w/])`,
+  'g',
+);
 
 /**
  * The link alternative of RE_MARKUP, used only to reject an emphasis

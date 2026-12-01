@@ -13,6 +13,7 @@ import {
   diagramKey,
   isTypstDiagram,
   mathKey,
+  RE_CODE_SPAN_SRC,
   splitTypstMath,
   type TypstRenderOptions,
 } from './typst-source';
@@ -49,9 +50,13 @@ export interface RenderOptions {
 // Inline markup: *bold* /italic/ =code= ~verbatim~. Org emphasis border
 // rules: an opening marker must not follow a word character or `/` (so
 // `add/addu/sub` and `src/core/main.ts` stay plain), and a closing marker
-// must not precede one (so `x/y` mid-word never closes an italic).
-const RE_INLINE =
-  /(?<![\w/])(\*[^*\s][^*]*\*|\/[^/\s][^/]*\/|=[^=\s][^=]*=|~[^~\s][^~]*~)(?![\w/])/g;
+// must not precede one (so `x/y` mid-word never closes an italic). The
+// code-span body comes from typst-source so the renderer and the math
+// collector agree on where `=…=` ends.
+const RE_INLINE = new RegExp(
+  `(?<![\\w/])(\\*[^*\\s][^*]*\\*|\\/[^/\\s][^/]*\\/|${RE_CODE_SPAN_SRC}|~[^~\\s][^~]*~)(?![\\w/])`,
+  'g',
+);
 
 // Org link: `[[target]]` or `[[target][description]]`. Targets and
 // descriptions cannot contain `[`/`]`; that is org's own limitation.
@@ -96,7 +101,19 @@ function appendText(
       const svg = typst.math === 'svg'
         || (typst.math !== 'mathml' && typeof MathMLElement === 'undefined');
       // Build-time engine output; same trusted-markup rule as panels.
-      wrapper.innerHTML = svg ? art.svg : art.mathml;
+      if (svg) {
+        wrapper.innerHTML = art.svg;
+      } else {
+        // HTML parsing puts <math> in the MathML namespace, but its
+        // foreign-content rule pops tags that are not MathML elements:
+        // Typst wraps a code-mode run in `<code data-lang="typc">`, which
+        // would close the <math> and split the formula into plain text.
+        // Map those runs to `<mtext>` (upright text) before insertion.
+        wrapper.innerHTML = art.mathml.replace(
+          /<code\b[^>]*>([\s\S]*?)<\/code>/g,
+          '<mtext>$1</mtext>',
+        );
+      }
       // MathML has no source annotation from Typst, and the SVG fallback is
       // an anonymous graphic; both need the formula text as their name.
       if (svg) {
