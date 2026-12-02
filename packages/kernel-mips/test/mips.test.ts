@@ -151,23 +151,23 @@ describe('session contract', () => {
     const s = mipsKernel.createSession();
     await s.load(PROGRAMS.sum);
     const panels = s.state();
-    expect(panels.map((p) => p.kind)).toEqual(['fields', 'fields', 'listing', 'hexdump', 'console']);
+    expect(panels.map((p) => p.kind)).toEqual(['fields', 'html', 'fields', 'listing', 'hexdump', 'console']);
     const regs = panels[0]!;
     if (regs.kind !== 'fields') throw new Error('unreachable');
     expect(regs.fields.map((f) => f.key)).toEqual([...ABI_NAMES]);
     expect(regs.fields.every((f) => f.tip === undefined)).toBe(true); // no hardcoded teaching text
-    const listing = panels[2]!;
+    const listing = panels[3]!;
     if (listing.kind !== 'listing') throw new Error('unreachable');
     expect(listing.rows[0]!.bytes).toMatch(/^[0-9a-f]{2} [0-9a-f]{2} [0-9a-f]{2} [0-9a-f]{2}$/);
     const loopRow = listing.rows.find((r) => r.line === 5)!;
     expect(loopRow.tip).toBe('sum += i'); // exactly the trailing # comment
     expect(listing.rows.find((r) => r.line === 2)?.tip).toBeUndefined();
-    const out = panels[4]!;
+    const out = panels[5]!;
     if (out.kind !== 'console') throw new Error('unreachable');
     expect(out.text).toBe('');
     await s.run();
     if (out.kind !== 'console') throw new Error('unreachable');
-    const after = s.state()[4]!;
+    const after = s.state()[5]!;
     if (after.kind !== 'console') throw new Error('unreachable');
     expect(after.text).toBe('55\n');
     s.dispose();

@@ -14,7 +14,8 @@
 //   - stores into .text
 //   - unknown syscalls (this kernel implements 1, 4, 10, 11)
 
-import { ABI_NAMES, DATA_BASE, TEXT_BASE, type WordRow } from './asm';
+import { ABI_NAMES, DATA_BASE, TEXT_BASE, type Dialect, type Endian, type WordRow } from './asm';
+import { controlOf, decodeInto, decodeWord, type ControlRow, type Decoded } from './decode';
 
 const PAGE = 4096;
 const STACK_INIT = 0x7fff_effc; // SPIM's initial $sp
@@ -26,13 +27,27 @@ const MAX_STRING = 4096;        // print_string runaway guard
 
 export interface Program { words: WordRow[]; data: Uint8Array }
 
+/** Memory layout, byte order and branch-unit knobs for a machine profile. */
+export interface MachineOptions {
+  textBase?: number;
+  dataBase?: number;
+  entry?: number;
+  endian?: Endian;
+  dialect?: Dialect;
+}
+
 function hex8(v: number): string { return (v >>> 0).toString(16).padStart(8, '0'); }
 
 export class MipsMachine {
   readonly regs = new Uint32Array(32);
   hi = 0;
   lo = 0;
-  pc = TEXT_BASE;
+  pc: number;
+  readonly textBase: number;
+  readonly dataBase: number;
+  readonly entry: number;
+  readonly endian: Endian;
+  readonly dialect: Dialect;
   output = '';
   finished = false;
   exitCode: number | null = null;
@@ -44,20 +59,35 @@ export class MipsMachine {
   readonly changed = new Set<string>();
   readonly words: readonly WordRow[];
   readonly dataLen: number;
+  /** Scratch decode of the word currently being executed (reused every
+   *  step, so the interpreter never allocates on the hot path). */
+  readonly decoded: Decoded = decodeWord(0);
+  /** Control row matching `decoded`, filled in place each step. */
+  readonly control: ControlRow = controlOf(this.decoded);
+  /** Last instruction the machine executed (the decode panel's subject
+   *  once a step has run). */
+  lastWord = 0;
+  lastAddr = 0;
+  lastLine = 0;
+  lastText = '';
+  hasExecuted = false;
 
   private readonly pages = new Map<number, Uint8Array>();
   private readonly lineMap = new Map<number, { line: number; text: string }>();
   private readonly textEnd: number;
 
-  constructor(prog: Program) {
+  constructor(prog: Program, options: MachineOptions = {}) {
+    this.textBase = options.textBase ?? TEXT_BASE;
+    this.dataBase = options.dataBase ?? DATA_BASE;
+    this.entry = options.entry ?? this.textBase;
+    this.endian = options.endian ?? 'little';
+    this.dialect = options.dialect ?? 'spim';
+    this.pc = this.entry;
     this.words = prog.words;
     this.dataLen = prog.data.length;
-    this.textEnd = TEXT_BASE + prog.words.length * 4;
-    for (const w of prog.words) {
-      this.lineMap.set(w.addr, { line: w.line, text: w.text });
-      this.write32(w.addr, w.word);
-    }
-    for (let i = 0; i < prog.data.length; i++) this.write8(DATA_BASE + i, prog.data[i]!);
+    this.textEnd = this.textBase + prog.words.length * 4;
+    for (const w of prog.words) this.lineMap.set(w.addr, { line: w.line, text: w.text });
+    for (let i = 0; i < prog.data.length; i++) this.writeByte(this.dataBase + i, prog.data[i]!);
     this.regs[28] = GP_INIT;
     this.regs[29] = STACK_INIT;
     this.regs[31] = 0; // jr $ra before any jal → caught as a jump outside .text
@@ -101,18 +131,25 @@ export class MipsMachine {
     if (this.pc % 4 !== 0) return this.fail(line, `jumped to 0x${hex8(this.pc)} — not word-aligned`);
     if (this.pc === this.textEnd)
       return this.fail(line, `fell off the end of the program (pc 0x${hex8(this.pc)}) — end with li $v0, 10 / syscall`);
-    if (this.pc < TEXT_BASE || this.pc > this.textEnd)
+    if (this.pc < this.textBase || this.pc > this.textEnd)
       return this.fail(line, `jumped to 0x${hex8(this.pc)} — outside .text (is $ra still 0? exit with syscall 10 instead of jr)`);
 
-    const word = this.read32(this.pc);
-    const op = word >>> 26;
-    const rs = (word >>> 21) & 31;
-    const rt = (word >>> 16) & 31;
-    const rd = (word >>> 11) & 31;
-    const sh = (word >>> 6) & 31;
-    const funct = word & 63;
-    const imm = word & 0xffff;
-    const simm = imm >= 0x8000 ? imm - 0x10000 : imm;
+    const word = this.words[(this.pc - this.textBase) / 4]!.word;
+    const d = decodeInto(word, this.decoded);
+    controlOf(d, this.control);
+    this.lastWord = word;
+    this.lastAddr = this.pc;
+    this.lastLine = line;
+    this.lastText = src;
+    this.hasExecuted = true;
+    const op = d.op;
+    const rs = d.rs;
+    const rt = d.rt;
+    const rd = d.rd;
+    const sh = d.shamt;
+    const funct = d.funct;
+    const imm = d.imm;
+    const simm = d.simm;
     this.changed.clear();
     const w = (idx: number, val: number): void => {
       if (idx !== 0) { // writes to $zero are silently dropped, as in real MIPS
@@ -158,14 +195,14 @@ export class MipsMachine {
           this.fail(line, `${src}: ${mnem} read unmapped memory at 0x${hex8((a + i) >>> 0)}`);
           return null;
         }
-        v |= b << (8 * i); // little-endian, like SPIM on x86 hosts
+        v |= b << (this.endian === 'big' ? 8 * (size - 1 - i) : 8 * i);
       }
       return v >>> 0;
     };
     const store = (a: number, size: 1 | 2 | 4, val: number, mnem: string): void => {
       for (let i = 0; i < size; i++) {
         const at = (a + i) >>> 0;
-        if (at >= TEXT_BASE && at < this.textEnd) {
+        if (at >= this.textBase && at < this.textEnd && !this.pages.has(at & ~(PAGE - 1))) {
           this.fail(line, `${src}: ${mnem} store into .text at 0x${hex8(at)} — .text is read-only in this kernel`);
           return;
         }
@@ -175,10 +212,11 @@ export class MipsMachine {
         // in SPIM.
         const inStack = at >= STACK_LOW && at < 0x8000_0000;
         if (!inStack && !this.pages.has(at & ~(PAGE - 1))) {
-          this.fail(line, `${src}: ${mnem} store to unmapped memory at 0x${hex8(at)} (data is at 0x10010000, the stack grows down from 0x7fffeffc)`);
+          this.fail(line, `${src}: ${mnem} store to unmapped memory at 0x${hex8(at)} (data is at 0x${hex8(this.dataBase)}, the stack grows down from 0x7fffeffc)`);
           return;
         }
-        this.write8(at, val >>> (8 * i));
+        const shift = this.endian === 'big' ? 8 * (size - 1 - i) : 8 * i;
+        this.writeByte(at, val >>> shift);
       }
     };
 
@@ -302,8 +340,32 @@ export class MipsMachine {
 
   /** Listing index of the instruction at pc (about to execute), or −1. */
   currentRowIndex(): number {
-    const idx = (this.pc - TEXT_BASE) / 4;
+    const idx = (this.pc - this.textBase) / 4;
     return Number.isInteger(idx) && idx >= 0 && idx < this.words.length ? idx : -1;
+  }
+
+  /** The instruction the decode panel describes: the last word executed,
+   *  or the next word at pc before the first step. */
+  inspect(): { word: number; addr: number; line: number; text: string } {
+    if (this.hasExecuted) {
+      return { word: this.lastWord, addr: this.lastAddr, line: this.lastLine, text: this.lastText };
+    }
+    const idx = (this.pc - this.textBase) / 4;
+    return {
+      word: Number.isInteger(idx) && idx >= 0 && idx < this.words.length ? this.words[idx]!.word : 0,
+      addr: this.pc,
+      line: this.lineMap.get(this.pc)?.line ?? 0,
+      text: this.lineMap.get(this.pc)?.text ?? '',
+    };
+  }
+
+  /** Listing index matching `inspect()`, or −1 when pc is outside .text. */
+  inspectRowIndex(): number {
+    if (this.hasExecuted) {
+      const idx = (this.lastAddr - this.textBase) / 4;
+      return Number.isInteger(idx) && idx >= 0 && idx < this.words.length ? idx : -1;
+    }
+    return this.currentRowIndex();
   }
 
   /** Byte at `addr` or null if unmapped (hexdump uses this). */
@@ -355,20 +417,9 @@ export class MipsMachine {
     return page;
   }
 
-  private write8(addr: number, val: number): void {
+  /** Write one byte into data memory (mapping a page on demand). */
+  writeByte(addr: number, val: number): void {
     const a = addr >>> 0;
     this.pageFor(a)[a & (PAGE - 1)] = val & 0xff;
-  }
-
-  private write32(addr: number, val: number): void {
-    this.write8(addr, val);
-    this.write8(addr + 1, val >>> 8);
-    this.write8(addr + 2, val >>> 16);
-    this.write8(addr + 3, val >>> 24);
-  }
-
-  private read32(addr: number): number {
-    return ((this.readByte(addr + 3)! << 24) | (this.readByte(addr + 2)! << 16)
-      | (this.readByte(addr + 1)! << 8) | this.readByte(addr)!) >>> 0;
   }
 }

@@ -3,8 +3,9 @@
 // The panel starts detached: it is not in the DOM until the first
 // attach() (first run/step), and detaching unmounts it entirely (the host
 // layout drops the right pane); the next attach re-mounts it. Full
-// re-render on every state() snapshot. Tooltips are comment-only: listing
-// rows carry their source-line comment via data-tip; nothing else gets one.
+// re-render on every state() snapshot. Teaching tips ride on the existing
+// `[data-tip]` mechanism: a panel tip on its section label, a field tip on
+// its value/sub element, and a listing row's source-line comment on the row.
 
 import type { Panel } from './kernel';
 
@@ -117,6 +118,7 @@ function sectionShell(panel: Panel, collapsed: Set<string>, doc: Document): HTML
   label.type = 'button';
   label.className = 'lw-sec-label';
   label.textContent = panel.title;
+  applyTip(label, panel.tip);
   label.setAttribute('aria-expanded', String(!isCollapsed));
   label.addEventListener('click', () => {
     const next = !sec.classList.contains('lw-section-collapsed');
@@ -130,6 +132,11 @@ function sectionShell(panel: Panel, collapsed: Set<string>, doc: Document): HTML
 }
 
 const ZERO_VALUE = /^(0|0x0+|0\.0+|false)$/i;
+
+/** Attach a teaching tip to the site-wide `[data-tip]` tooltip engine. */
+function applyTip(el: HTMLElement, tip: string | undefined): void {
+  if (tip !== undefined && tip !== '') el.dataset.tip = tip;
+}
 
 function renderSection(panel: Panel, collapsed: Set<string>, doc: Document): HTMLElement {
   const sec = sectionShell(panel, collapsed, doc);
@@ -150,11 +157,13 @@ function renderSection(panel: Panel, collapsed: Set<string>, doc: Document): HTM
         const val = doc.createElement('span');
         val.className = 'lw-field-val';
         val.textContent = f.value;
+        applyTip(val, f.tip);
         cell.append(key, val);
         if (f.sub !== undefined && f.sub !== '') {
           const sub = doc.createElement('span');
           sub.className = 'lw-field-sub';
           sub.textContent = f.sub;
+          applyTip(sub, f.tip);
           cell.appendChild(sub);
         }
         grid.appendChild(cell);
@@ -170,7 +179,7 @@ function renderSection(panel: Panel, collapsed: Set<string>, doc: Document): HTM
         const tr = doc.createElement('tr');
         tr.className = row.current === true ? 'lw-row-current' : 'lw-row';
         if (row.current === true) tr.dataset.test = 'current-instr';
-        if (row.tip !== undefined && row.tip !== '') tr.dataset.tip = row.tip;
+        applyTip(tr, row.tip);
         const addr = doc.createElement('td');
         addr.className = 'lw-addr';
         addr.textContent = hex(row.addr);
@@ -181,6 +190,12 @@ function renderSection(panel: Panel, collapsed: Set<string>, doc: Document): HTM
         text.className = 'lw-text';
         text.textContent = row.text;
         tr.append(addr, bytes, text);
+        if (row.line !== undefined) {
+          const line = doc.createElement('td');
+          line.className = 'lw-line';
+          line.textContent = `line ${row.line}`;
+          tr.appendChild(line);
+        }
         tbody.appendChild(tr);
       }
       table.appendChild(tbody);

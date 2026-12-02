@@ -213,20 +213,20 @@ assert.equal(done.finished, true);
 assert.equal(done.exit, 'exit(0)');
 
 const panels = session.state();
-assert.deepEqual(panels.map((p) => p.kind), ['fields', 'fields', 'listing', 'hexdump', 'console']);
+assert.deepEqual(panels.map((p) => p.kind), ['fields', 'html', 'fields', 'listing', 'hexdump', 'console']);
 const regs = panels[0]!;
 if (regs.kind !== 'fields') throw new Error('unreachable');
 assert.equal(regs.fields.length, 32);
 assert.equal(regs.fields[0]!.key, 'zero');
 assert.equal(regs.fields[31]!.key, 'ra');
-const listing = panels[2]!;
+const listing = panels[3]!;
 if (listing.kind !== 'listing') throw new Error('unreachable');
 assert.match(listing.rows[0]!.bytes, /^[0-9a-f]{2} [0-9a-f]{2} [0-9a-f]{2} [0-9a-f]{2}$/);
 const loopRow = listing.rows.find((r) => r.line === 5)!;
 assert.equal(loopRow.tip, 'sum += i');  // tip = that line's trailing # comment
 assert.equal(listing.rows.find((r) => r.line === 2)?.tip, undefined); // no comment → no tip
 assert.ok(regs.fields.every((f) => f.tip === undefined)); // no hardcoded teaching text
-const consolePanel = panels[4]!;
+const consolePanel = panels[5]!;
 if (consolePanel.kind !== 'console') throw new Error('unreachable');
 assert.equal(consolePanel.text, '55\n');
 

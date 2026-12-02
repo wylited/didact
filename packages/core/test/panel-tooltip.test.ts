@@ -133,3 +133,90 @@ describe('installTooltips', () => {
     expect(document.querySelector('.lw-tip')).toBeNull();
   });
 });
+
+describe('panel tips and source lines', () => {
+  function mountPanels(panels: Panel[]): HTMLElement {
+    const mount = document.createElement('div');
+    document.body.appendChild(mount);
+    new PanelHost(mount).attach({
+      title: 'Block 1',
+      kernelLabel: 'Fake',
+      state: () => panels,
+    });
+    return mount;
+  }
+
+  it('puts Field.tip on the value and sub elements', () => {
+    const mount = mountPanels([{
+      kind: 'fields',
+      id: 'regs',
+      title: 'Registers',
+      fields: [
+        { key: 'rax', value: '0x1', sub: '1', tip: 'the accumulator' },
+        { key: 'rbx', value: '0x2' },
+      ],
+    }]);
+
+    const rax = mount.querySelector<HTMLElement>("[data-test='reg-rax']")!;
+    expect(rax.querySelector('.lw-field-val')!.getAttribute('data-tip')).toBe('the accumulator');
+    expect(rax.querySelector('.lw-field-sub')!.getAttribute('data-tip')).toBe('the accumulator');
+    expect(mount.querySelector("[data-test='reg-rbx'] [data-tip]")).toBeNull();
+  });
+
+  it('puts Panel.tip on the section label', () => {
+    const mount = mountPanels([{
+      kind: 'console',
+      id: 'out',
+      title: 'Output',
+      tip: 'everything the program printed',
+      text: 'hello',
+    }]);
+
+    const label = mount.querySelector<HTMLElement>('.lw-sec-label')!;
+    expect(label.textContent).toBe('Output');
+    expect(label.getAttribute('data-tip')).toBe('everything the program printed');
+  });
+
+  it('shows a source line without displacing the current-row highlight or its comment tip', () => {
+    const mount = mountPanels([{
+      kind: 'listing',
+      id: 'disassembly',
+      title: 'Disassembly',
+      rows: [
+        { addr: 0x1000, bytes: '90', text: 'nop', line: 2, tip: 'do nothing' },
+        { addr: 0x1001, bytes: 'c3', text: 'ret', current: true, line: 3 },
+        { addr: 0x1002, bytes: '00', text: 'unmapped' },
+      ],
+    }]);
+
+    const rows = [...mount.querySelectorAll<HTMLTableRowElement>('.lw-listing tbody tr')];
+    expect(rows).toHaveLength(3);
+    expect(rows[0]!.querySelector('.lw-line')!.textContent).toBe('line 2');
+    expect(rows[0]!.getAttribute('data-tip')).toBe('do nothing');
+    expect(rows[1]!.classList.contains('lw-row-current')).toBe(true);
+    expect(rows[1]!.firstElementChild!.classList.contains('lw-addr')).toBe(true);
+    expect(rows[1]!.querySelector('.lw-line')!.textContent).toBe('line 3');
+    expect(rows[1]!.hasAttribute('data-tip')).toBe(false);
+    expect(rows[2]!.querySelector('.lw-line')).toBeNull();
+  });
+
+  it('omits data-tip for absent and empty tips', () => {
+    const mount = mountPanels([
+      {
+        kind: 'fields',
+        id: 'regs',
+        title: 'Registers',
+        tip: '',
+        fields: [{ key: 'rax', value: '0x1', tip: '' }],
+      },
+      {
+        kind: 'listing',
+        id: 'disassembly',
+        title: 'Disassembly',
+        rows: [{ addr: 0x1000, bytes: '90', text: 'nop', line: 2, tip: '' }],
+      },
+    ]);
+
+    expect(mount.querySelectorAll('[data-tip]')).toHaveLength(0);
+  });
+});

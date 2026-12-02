@@ -1312,6 +1312,7 @@ code.lw-inline {
 .lw-addr { color: var(--lw-gray); }
 .lw-bytes { color: var(--lw-gray); opacity: 0.8; }
 .lw-text { font-weight: 600; color: var(--lw-ink); }
+.lw-line { color: var(--lw-gray); font-variant-numeric: tabular-nums; }
 .lw-row-current td {
   background: var(--lw-tint);
   border-top: 1px solid var(--lw-ink);
@@ -1444,6 +1445,73 @@ code.lw-inline {
   .lw-html .py-events .py-code {
     padding-left: calc(0.25rem + var(--py-indent, 0rem) * 0.6);
   }
+}
+
+/* MIPS x-ray: the live decode plus the whole program's control table. */
+
+.lw-html .mips-xray {
+  font-family: var(--lw-mono);
+  font-size: 0.72rem;
+  line-height: 1.45;
+  color: var(--lw-ink);
+}
+.lw-html .mips-now { padding: 0 0 0.45rem; }
+.lw-html .mips-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.3rem 0.6rem;
+  padding-bottom: 0.3rem;
+}
+.lw-html .mips-word { font-weight: 700; }
+.lw-html .mips-line { color: var(--lw-gray); }
+.lw-html .mips-text { overflow-wrap: anywhere; }
+
+.lw-html .mips-fields, .lw-html .mips-prog {
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.lw-html .mips-fields th, .lw-html .mips-prog th {
+  color: var(--lw-gray);
+  font-weight: 400;
+  text-align: left;
+  white-space: nowrap;
+}
+.lw-html .mips-fields th, .lw-html .mips-fields td,
+.lw-html .mips-prog th, .lw-html .mips-prog td {
+  padding: 0.14rem 0.35rem;
+  text-align: left;
+  vertical-align: top;
+}
+.lw-html .mips-fields td { white-space: nowrap; }
+.lw-html .mips-field-name, .lw-html .mips-field-bits { color: var(--lw-gray); }
+
+.lw-html .mips-signals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.55rem;
+  padding: 0.3rem 0 0.2rem;
+}
+.lw-html .mips-sig-name { color: var(--lw-gray); }
+.lw-html .mips-sig-val { color: var(--lw-ink); font-weight: 700; }
+.lw-html .mips-context { color: var(--lw-prose); }
+
+.lw-html .mips-prog-wrap { overflow-x: auto; }
+.lw-html .mips-prog { width: 100%; }
+.lw-html .mips-prog th { border-bottom: 1px solid var(--lw-hairline-strong); }
+.lw-html .mips-prog tr + tr > td { border-top: 1px solid var(--lw-hairline); }
+.lw-html .mips-idx, .lw-html .mips-addr { color: var(--lw-gray); }
+.lw-html .mips-prog td { white-space: nowrap; }
+.lw-html .mips-prog .mips-src {
+  min-width: 8rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.lw-html .mips-current > td { background: var(--lw-tint); }
+.lw-html .mips-current > td:first-child { box-shadow: inset 3px 0 0 var(--lw-ink); }
+
+@media (max-width: 899px) {
+  .lw-html .mips-xray { font-size: 0.7rem; }
 }
 
 /* ---- tooltip */

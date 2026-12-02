@@ -27,10 +27,40 @@ export type AssembleResult =
   | {
       ok: true;
       words: WordRow[];
-      data: Uint8Array;              // .data image, starts at DATA_BASE
+      data: Uint8Array;              // .data image, starts at dataBase
       comments: Map<number, string>; // source line → trailing `#` comment
     }
   | { ok: false; errors: AsmError[] };
+
+/** Instruction dialect for numeric branch/jump operands.
+ *
+ *  - `spim` (default): operands name absolute byte addresses, exactly as
+ *    SPIM's hand-written teaching dialect has always worked here.
+ *  - `drmips`: a numeric `beq/bne/...` operand is a pc-relative *word*
+ *    offset (``beq $at,$0,0`` encodes imm 0); a numeric `j/jal` operand is
+ *    an absolute *word* index (``j 0x09`` encodes target 9). Labels keep
+ *    their usual meaning and are converted to the same units.
+ */
+export type Dialect = 'spim' | 'drmips';
+export type Endian = 'little' | 'big';
+
+export interface AssembleOptions {
+  textBase?: number;
+  dataBase?: number;
+  entry?: number;
+  dialect?: Dialect;
+  endian?: Endian;
+}
+/** Alias used by callers that prefer the shorter name. */
+export type AsmOptions = AssembleOptions;
+
+interface ResolvedOptions {
+  textBase: number;
+  dataBase: number;
+  entry: number;
+  dialect: Dialect;
+  endian: Endian;
+}
 
 /** A real (post-expansion) instruction waiting to be encoded. */
 interface Real { mnem: string; ops: string[]; line: number; text: string }
@@ -196,6 +226,50 @@ function branchOffset(target: number, addr: number, mnem: string, line: number):
   return off >>> 0; // u16 bit pattern for iType
 }
 
+/** Word index (relative to textBase) of a byte address. */
+function wordIndex(addr: number, textBase: number, line: number): number {
+  const idx = (addr - textBase) / 4;
+  if (!Number.isInteger(idx))
+    throw new AsmFailure(line, `address 0x${hex8(addr)} is not word-aligned in .text`);
+  return idx;
+}
+
+/** Encoded i-type immediate for a branch operand, honouring the dialect. */
+function branchImmediate(tok: string, addr: number, resolve: (name: string) => number,
+  line: number, mnem: string, opts: ResolvedOptions): number {
+  const e = parseImmExpr(tok, line);
+  if (opts.dialect === 'drmips') {
+    let off: number;
+    if (e.kind === 'label') {
+      const target = (resolve(e.name) + e.offset) >>> 0;
+      off = wordIndex(target, opts.textBase, line) - wordIndex(addr, opts.textBase, line) - 1;
+    } else {
+      off = e.value; // numeric operand is already a pc-relative word offset
+    }
+    if (off < INT16_MIN || off > INT16_MAX)
+      throw new AsmFailure(line, `${mnem} offset ${off} words is too far away (±32 Ki words)`);
+    return off >>> 0;
+  }
+  return branchOffset(targetOf(tok, resolve, line), addr, mnem, line);
+}
+
+/** Encoded jump target field (the 26-bit word index) for a jump operand. */
+function jumpTargetField(tok: string, addr: number, resolve: (name: string) => number,
+  line: number, mnem: string, opts: ResolvedOptions): number {
+  let target: number;
+  if (opts.dialect === 'drmips') {
+    const e = parseImmExpr(tok, line);
+    if (e.kind === 'label') target = wordIndex(resolve(e.name) + e.offset, opts.textBase, line) * 4;
+    else target = e.value * 4; // numeric operand is an absolute word index
+    target >>>= 0;
+  } else {
+    target = targetOf(tok, resolve, line);
+  }
+  if ((target & 0xf000_0000) !== ((addr + 4) & 0xf000_0000))
+    throw new AsmFailure(line, `${mnem} target 0x${hex8(target)} is outside the 256 MiB region of this program`);
+  return target;
+}
+
 // ---------------------------------------------------------------------------
 // Pseudo-instruction expansion → real instruction list.
 // ---------------------------------------------------------------------------
@@ -334,7 +408,7 @@ function expandStaged(s: StagedInsn, resolve: (name: string) => number): Real[] 
 // Pass 2: encode one real instruction to its 32-bit word.
 // ---------------------------------------------------------------------------
 
-function encode(real: Real, addr: number, resolve: (name: string) => number): number {
+function encode(real: Real, addr: number, resolve: (name: string) => number, opts: ResolvedOptions): number {
   const { mnem, ops, line } = real;
 
   if ((LOADS_STORES as readonly string[]).includes(mnem)) {
@@ -395,15 +469,15 @@ function encode(real: Real, addr: number, resolve: (name: string) => number): nu
   if (mnem === 'beq' || mnem === 'bne') {
     need(mnem, ops, 3, line);
     const rs = parseReg(ops[0]!, line), rt = parseReg(ops[1]!, line);
-    return iType(OPCODES[mnem]!, rs, rt, branchOffset(targetOf(ops[2]!, resolve, line), addr, mnem, line));
+    return iType(OPCODES[mnem]!, rs, rt, branchImmediate(ops[2]!, addr, resolve, line, mnem, opts));
   }
   if (mnem === 'blez' || mnem === 'bgtz') {
     need(mnem, ops, 2, line);
-    return iType(OPCODES[mnem]!, parseReg(ops[0]!, line), 0, branchOffset(targetOf(ops[1]!, resolve, line), addr, mnem, line));
+    return iType(OPCODES[mnem]!, parseReg(ops[0]!, line), 0, branchImmediate(ops[1]!, addr, resolve, line, mnem, opts));
   }
   if (mnem === 'bltz' || mnem === 'bgez') { // REGIMM opcode 0x01, rt selects the test
     need(mnem, ops, 2, line);
-    return iType(0x01, parseReg(ops[0]!, line), mnem === 'bltz' ? 0 : 1, branchOffset(targetOf(ops[1]!, resolve, line), addr, mnem, line));
+    return iType(0x01, parseReg(ops[0]!, line), mnem === 'bltz' ? 0 : 1, branchImmediate(ops[1]!, addr, resolve, line, mnem, opts));
   }
 
   if ((IMM_ARITH as readonly string[]).includes(mnem)) {
@@ -429,10 +503,7 @@ function encode(real: Real, addr: number, resolve: (name: string) => number): nu
 
   if (mnem === 'j' || mnem === 'jal') {
     need(mnem, ops, 1, line);
-    const target = targetOf(ops[0]!, resolve, line);
-    if ((target & 0xf000_0000) !== ((addr + 4) & 0xf000_0000))
-      throw new AsmFailure(line, `${mnem} target 0x${hex8(target)} is outside the 256 MiB region of this program`);
-    return jType(mnem === 'j' ? 0x02 : 0x03, target);
+    return jType(mnem === 'j' ? 0x02 : 0x03, jumpTargetField(ops[0]!, addr, resolve, line, mnem, opts));
   }
 
   throw new AsmFailure(line, `unknown instruction '${mnem}'`);
@@ -508,14 +579,21 @@ const IGNORED_DIRECTIVES: Record<string, true> = { '.globl': true, '.global': tr
 // Top-level assemble.
 // ---------------------------------------------------------------------------
 
-export function assemble(src: string): AssembleResult {
+export function assemble(src: string, options: AssembleOptions = {}): AssembleResult {
+  const opts: ResolvedOptions = {
+    textBase: options.textBase ?? TEXT_BASE,
+    dataBase: options.dataBase ?? DATA_BASE,
+    entry: options.entry ?? TEXT_BASE,
+    dialect: options.dialect ?? 'spim',
+    endian: options.endian ?? 'little',
+  };
   const { lines, comments } = lex(src);
   const errors: AsmError[] = [];
   const labels = new Map<string, number>();
   const staged: StagedInsn[] = [];
   // Pass-1 placeholder: real addresses are ≥ TEXT_BASE, which never fits in
   // 16 bits — so label-dependent expansions keep their 2-word shape here.
-  const placeholder = () => TEXT_BASE;
+  const placeholder = () => opts.textBase;
 
   let section: 'data' | 'text' = 'text';
   let dataOff = 0, textWords = 0;
@@ -528,7 +606,7 @@ export function assemble(src: string): AssembleResult {
   // address, not the unaligned byte cursor).
   let pendingDataLabels: string[] = [];
   const bindDataLabels = (): void => {
-    for (const name of pendingDataLabels) labels.set(name, DATA_BASE + dataOff);
+    for (const name of pendingDataLabels) labels.set(name, opts.dataBase + dataOff);
     pendingDataLabels = [];
   };
   for (const { num, body } of lines) {
@@ -536,7 +614,7 @@ export function assemble(src: string): AssembleResult {
       let rest = body;
       for (let l = takeLabel(rest); l !== null; l = takeLabel(rest)) {
         if (labels.has(l.name)) throw new AsmFailure(num, `label '${l.name}' is defined twice`);
-        if (section === 'text') labels.set(l.name, TEXT_BASE + textWords * 4);
+        if (section === 'text') labels.set(l.name, opts.textBase + textWords * 4);
         else pendingDataLabels.push(l.name);
         rest = l.rest;
       }
@@ -599,8 +677,8 @@ export function assemble(src: string): AssembleResult {
   for (const s of staged) {
     try {
       for (const r of expandStaged(s, resolve)) {
-        const addr = TEXT_BASE + words.length * 4;
-        words.push({ word: encode(r, addr, resolve), addr, line: s.line, text: s.text });
+        const addr = opts.textBase + words.length * 4;
+        words.push({ word: encode(r, addr, resolve, opts), addr, line: s.line, text: s.text });
       }
     } catch (e) {
       if (e instanceof AsmFailure) errors.push({ line: e.line >= 0 ? e.line : s.line, message: e.message });
@@ -632,7 +710,10 @@ export function assemble(src: string): AssembleResult {
           if (v < -0x8000_0000 || v > 0xffff_ffff)
             throw new AsmFailure(num, `.word value ${v} does not fit in 32 bits`);
           const u = v >>> 0;
-          data.set([u & 0xff, (u >>> 8) & 0xff, (u >>> 16) & 0xff, (u >>> 24) & 0xff], off);
+          if (opts.endian === 'big')
+            data.set([(u >>> 24) & 0xff, (u >>> 16) & 0xff, (u >>> 8) & 0xff, u & 0xff], off);
+          else
+            data.set([u & 0xff, (u >>> 8) & 0xff, (u >>> 16) & 0xff, (u >>> 24) & 0xff], off);
           off += 4;
         }
       } else if (head === '.half') {
@@ -641,7 +722,8 @@ export function assemble(src: string): AssembleResult {
           const v = parseConst(o, num);
           if (v < -0x8000 || v > 0xffff)
             throw new AsmFailure(num, `.half value ${v} does not fit in 16 bits`);
-          data.set([v & 0xff, (v >>> 8) & 0xff], off);
+          if (opts.endian === 'big') data.set([(v >>> 8) & 0xff, v & 0xff], off);
+          else data.set([v & 0xff, (v >>> 8) & 0xff], off);
           off += 2;
         }
       } else if (head === '.byte') {
